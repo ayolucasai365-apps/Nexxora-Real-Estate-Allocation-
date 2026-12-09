@@ -1,3 +1,5 @@
+import traceback
+
 import streamlit as st
 
 from lib.db import get_client
@@ -5,6 +7,9 @@ from lib.ui import apply_theme, hero
 
 APP_TITLE = "Payments and Land Allocation"
 APP_SUBTITLE = "Record payments, allocate them to land and plots, and track every balance"
+
+# Set to False once login works, to hide technical details from users
+SHOW_TECHNICAL_ERRORS = True
 
 # Core roles (same idea as the Chambers app)
 GLOBAL_ROLES = ("admin",)
@@ -48,15 +53,65 @@ def branch_name(p) -> str:
     return "All branches" if is_admin(p) else "No branch yet"
 
 
+def describe_error(e: Exception) -> str:
+    """Pull every useful field out of a Supabase auth or PostgREST error."""
+    parts = [type(e).__name__]
+    for attr in ("status", "code", "message", "details", "hint"):
+        val = getattr(e, attr, None)
+        if val:
+            parts.append(f"{attr}={val}")
+    if len(parts) == 1:  # no structured fields, fall back to plain text
+        parts.append(str(e))
+    return " | ".join(parts)
+
+
 def _load_profile(sb, user_id):
-    res = (
-        sb.table("profiles")
-        .select("*, branches(name)")
-        .eq("id", user_id)
-        .single()
-        .execute()
-    )
-    return res.data
+    """Returns (profile_or_None, problem_text_or_None).
+
+    Does not use .single(), so "no row found" is reported clearly
+    instead of raising a vague error.
+    """
+    try:
+        res = (
+            sb.table("profiles")
+            .select("*, branches(name)")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+        )
+    except Exception as e:
+        # Most common cause: the branches join fails (no foreign key, or
+        # more than one). Retry without it to isolate the cause.
+        join_err = describe_error(e)
+        print(f"[login] profile query with branches join failed: {join_err}")
+        try:
+            res = (
+                sb.table("profiles")
+                .select("*")
+                .eq("id", user_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception as e2:
+            plain_err = describe_error(e2)
+            print(f"[login] plain profile query failed: {plain_err}")
+            return None, f"Profile query failed even without the join: {plain_err}"
+        rows = res.data or []
+        if not rows:
+            return None, (
+                "Profile query with the branches join failed AND no profile row "
+                f"was returned. Join error: {join_err}"
+            )
+        return rows[0], f"Profile loaded but the branches join failed: {join_err}"
+
+    rows = res.data or []
+    if not rows:
+        return None, (
+            "Signed in OK, but no row in 'profiles' was returned for this user id "
+            f"({user_id}). Either the row does not exist, its id differs from the "
+            "auth user id, or row level security is blocking the read."
+        )
+    return rows[0], None
 
 
 def login_form():
@@ -70,29 +125,74 @@ def login_form():
             go = st.form_submit_button("Sign in", type="primary")
         st.caption("Forgot your password? Ask an Admin to reset it for you.")
         st.caption("Powered by Nexxora Business Brain")
-    if go:
+
+    if not go:
+        return
+
+    def fail(message: str, technical: str = ""):
+        with mid:
+            st.error(message)
+            if technical and SHOW_TECHNICAL_ERRORS:
+                st.code(technical, language="text")
+
+    # Stage 0: create the client
+    try:
         sb = get_client()
+    except Exception as e:
+        print(f"[login] get_client failed: {traceback.format_exc()}")
+        fail(
+            "The app could not connect to the database.",
+            f"STAGE 0 (get_client): {describe_error(e)}\n"
+            "Check SUPABASE_URL and SUPABASE_KEY in your secrets.",
+        )
+        return
+
+    # Stage 1: authenticate
+    try:
+        res = sb.auth.sign_in_with_password(
+            {"email": email.strip(), "password": password}
+        )
+        if not res or not res.user:
+            fail("Sign in returned no user.", "STAGE 1 (auth): empty response")
+            return
+    except Exception as e:
+        print(f"[login] auth failed: {traceback.format_exc()}")
+        fail(
+            "We couldn't sign you in. Check your email and password and try again.",
+            f"STAGE 1 (auth): {describe_error(e)}",
+        )
+        return
+
+    # Stage 2: load the profile (password was correct if we got here)
+    profile, problem = _load_profile(sb, res.user.id)
+    if profile is None:
         try:
-            res = sb.auth.sign_in_with_password(
-                {"email": email.strip(), "password": password}
-            )
-            profile = _load_profile(sb, res.user.id)
-        except Exception as e:
-            print(f"[login] {e}")
-            with mid:
-                st.error("We couldn't sign you in. Check your email and password and try again.")
-                st.caption(f"Technical detail (temporary): {type(e).__name__}: {e}")
-            return
-        if not profile or not profile.get("is_active"):
-            try:
-                sb.auth.sign_out()
-            except Exception:
-                pass
-            with mid:
-                st.error("This account is not active. Please contact an Admin.")
-            return
-        st.session_state["profile"] = profile
-        st.rerun()
+            sb.auth.sign_out()
+        except Exception:
+            pass
+        fail(
+            "Your password was accepted, but we could not load your profile.",
+            f"STAGE 2 (profile): {problem}",
+        )
+        return
+    if problem and SHOW_TECHNICAL_ERRORS:
+        with mid:
+            st.warning(f"STAGE 2 warning: {problem}")
+
+    # Stage 3: account must be active
+    if not profile.get("is_active"):
+        try:
+            sb.auth.sign_out()
+        except Exception:
+            pass
+        fail(
+            "This account is not active. Please contact an Admin.",
+            f"STAGE 3 (is_active): value was {profile.get('is_active')!r}",
+        )
+        return
+
+    st.session_state["profile"] = profile
+    st.rerun()
 
 
 def logout():
@@ -120,7 +220,7 @@ def _change_password():
                     get_client().auth.update_user({"password": p1})
                     st.success("Password updated.")
                 except Exception as e:
-                    print(f"[change password] {e}")
+                    print(f"[change password] {describe_error(e)}")
                     st.error("Could not update the password. Please sign out, sign in again and retry.")
 
 
@@ -133,7 +233,7 @@ def require_login():
     p = st.session_state["profile"]
     with st.sidebar:
         st.markdown(f"**{p.get('full_name') or p.get('email')}**")
-        st.caption(f"{access_summary(p)} · {branch_name(p)}")
+        st.caption(f"{access_summary(p)} - {branch_name(p)}")
         _change_password()
         if st.button("Sign out"):
             logout()
@@ -150,5 +250,5 @@ def log_action(action: str, detail: str = ""):
         get_client().table("audit_log").insert(
             {"action": action, "detail": detail}
         ).execute()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[audit_log] {describe_error(e)}")
