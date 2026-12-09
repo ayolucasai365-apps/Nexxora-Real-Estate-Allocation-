@@ -81,6 +81,7 @@ def login_form():
             print(f"[login] {e}")
             with mid:
                 st.error("We couldn't sign you in. Check your email and password and try again.")
+                st.caption(f"Technical detail (temporary): {type(e).__name__}: {e}")
             return
         if not profile or not profile.get("is_active"):
             try:
