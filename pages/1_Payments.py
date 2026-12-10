@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, log_action, require_login
+from lib.data import fetch_all
 from lib.db import get_client
 from lib.timeutil import fmt
 from lib.ui import naira
@@ -43,16 +44,13 @@ def to_excel(df: pd.DataFrame) -> bytes:
 try:
     accounts = sb.table("company_accounts").select("id, account_name, banks(name)").eq("active", True).execute().data or []
     customers = sb.table("customers").select("id, full_name, phone").order("full_name").execute().data or []
-    payments = (
-        sb.table("payments")
+    payments = fetch_all(
+        lambda: sb.table("payments")
         .select(
             "*, customers(full_name), company_accounts(account_name, banks(name)), "
             "payment_allocations(amount, plots(plot_no, locations(name)))"
         )
         .order("paid_at", desc=True)
-        .execute()
-        .data
-        or []
     )
     people = sb.table("profiles").select("id, full_name, email").execute().data or []
 except Exception as e:
@@ -287,7 +285,7 @@ with tabs[1]:
 
     # ---------- Allocation ----------
     st.subheader("Allocate this payment")
-    lines, remaining, ready_lines = [], [], False
+    lines, remaining, ready_lines, auto = [], [], False, False
     if client_id is None:
         st.info("Select the client first. Their plots will appear here.")
     else:
@@ -308,26 +306,52 @@ with tabs[1]:
             st.info("This client has no plots yet. Record their plot sale first (Plot Sales menu).")
         else:
             remaining = [
-                float(r["agreed_price"]) - float(r["paid_approved"]) - float(r["paid_pending"]) for r in ledger
+                max(float(r["agreed_price"]) - float(r["paid_approved"]) - float(r["paid_pending"]), 0.0)
+                for r in ledger
             ]
-            df = pd.DataFrame(
-                {
-                    "Land": [r["location"] for r in ledger],
-                    "Plot": [r["plot_no"] for r in ledger],
-                    "Agreed price": [naira(r["agreed_price"]) for r in ledger],
-                    "Paid so far": [naira(float(r["paid_approved"]) + float(r["paid_pending"])) for r in ledger],
-                    "Remaining": [naira(x) for x in remaining],
-                    ALLOC: [0.0] * len(ledger),
-                }
+            auto = st.checkbox(
+                "Allocate automatically (fills this client's plots in order)",
+                value=(len(ledger) == 1),
+                key=k(f"auto_{client_id}"),
+                help="Untick to split the payment yourself across several plots.",
             )
-            edited = st.data_editor(
-                df,
-                hide_index=True,
-                key=k(f"alloc_{client_id}"),
-                disabled=[c for c in df.columns if c != ALLOC],
-                column_config={ALLOC: st.column_config.NumberColumn(ALLOC, min_value=0.0, step=1000.0, format="%.2f")},
-            )
-            lines = [round(float(v or 0), 2) for v in edited[ALLOC]]
+            if auto:
+                left = round(float(amount or 0), 2)
+                lines = []
+                for r in remaining:
+                    take = round(min(r, left), 2)
+                    lines.append(take)
+                    left = round(left - take, 2)
+                st.dataframe(
+                    pd.DataFrame(
+                        {
+                            "Land": [r["location"] for r in ledger],
+                            "Plot": [r["plot_no"] for r in ledger],
+                            "Remaining before": [naira(x) for x in remaining],
+                            "Allocated now": [naira(v) for v in lines],
+                        }
+                    ),
+                    hide_index=True,
+                )
+            else:
+                df = pd.DataFrame(
+                    {
+                        "Land": [r["location"] for r in ledger],
+                        "Plot": [r["plot_no"] for r in ledger],
+                        "Agreed price": [naira(r["agreed_price"]) for r in ledger],
+                        "Paid so far": [naira(float(r["paid_approved"]) + float(r["paid_pending"])) for r in ledger],
+                        "Remaining": [naira(x) for x in remaining],
+                        ALLOC: [0.0] * len(ledger),
+                    }
+                )
+                edited = st.data_editor(
+                    df,
+                    hide_index=True,
+                    key=k(f"alloc_{client_id}"),
+                    disabled=[c for c in df.columns if c != ALLOC],
+                    column_config={ALLOC: st.column_config.NumberColumn(ALLOC, min_value=0.0, step=1000.0, format="%.2f")},
+                )
+                lines = [round(float(v or 0), 2) for v in edited[ALLOC]]
             ready_lines = True
 
     total = round(sum(lines), 2)
@@ -337,7 +361,12 @@ with tabs[1]:
 
     if ready_lines and amt > 0:
         if total != amt:
-            st.error(f"Allocated: {naira(total)} of {naira(amt)}. Allocations must add up to the amount paid.")
+            if auto and total < amt:
+                st.error(f"This amount is more than the {naira(total)} this client still owes on their plots.")
+            elif total == 0:
+                st.info("Nothing is allocated yet. Type the amount against a plot above, or tick Allocate automatically.")
+            else:
+                st.error(f"Allocated: {naira(total)} of {naira(amt)}. Allocations must add up to the amount paid.")
         elif over:
             st.error(
                 "A line is more than the plot's remaining balance: "
