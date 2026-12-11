@@ -140,6 +140,29 @@ if states:
                     print(f"[edit state] {e}")
                     st.error("Could not save the state.")
 
+if states:
+    with st.expander("🗑️ Delete a state entered by mistake"):
+        del_id = st.selectbox("State", [s["id"] for s in states], format_func=lambda i: smap[i]["name"], key="ds_pick")
+        in_it = [l["name"] for l in lands if l.get("state_id") == del_id]
+        if in_it:
+            st.warning(
+                f"{smap[del_id]['name']} still has {len(in_it)} land(s): {', '.join(in_it[:8])}"
+                + ("..." if len(in_it) > 8 else "")
+                + ". Move them to another state first, then you can delete it. "
+                "If you only want to hide it, use Change a state's name, colour or status and switch off Active."
+            )
+        else:
+            sure = st.checkbox("I understand this deletes the state for good", key=f"ds_sure_{del_id}")
+            if st.button("Delete state", disabled=not sure, key=f"ds_go_{del_id}"):
+                try:
+                    sb.table("states").delete().eq("id", del_id).execute()
+                    log_action("state_deleted", smap[del_id]["name"])
+                    st.toast("State deleted.")
+                    st.rerun()
+                except Exception as e:
+                    print(f"[delete state] {e}")
+                    st.error("Could not delete the state. Make sure no land is still inside it.")
+
 # ---------- Lands ----------
 with st.expander("➕ Add a land"):
     new_land = st.text_input("Land name", key="new_land")
