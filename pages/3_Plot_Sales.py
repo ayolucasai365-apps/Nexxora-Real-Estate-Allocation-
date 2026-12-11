@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, is_admin, log_action, require_login
-from lib.clients import quick_add_client
+from lib.clients import clean, client_picker, quick_add_client, search_customers
 from lib.db import get_client
 from lib.timeutil import fmt
 from lib.ui import naira
@@ -32,46 +32,34 @@ def to_excel(df: pd.DataFrame) -> bytes:
 
 
 try:
-    sales = (
-        sb.table("plot_sales")
-        .select("*, customers(full_name), plots(plot_no, locations(name))")
-        .order("created_at", desc=True)
-        .execute()
-        .data
-        or []
-    )
-    bal = {r["plot_sale_id"]: r for r in (sb.table("plot_sale_balances").select("*").execute().data or [])}
-    customers = sb.table("customers").select("id, full_name").order("full_name").execute().data or []
-    lands = sb.table("locations").select("id, name").eq("active", True).order("name").execute().data or []
+    lands = sb.table("locations").select("id, name, active").order("name").execute().data or []
 except Exception as e:
     print(f"[plot sales load] {e}")
     st.error("Could not load plot sales. Please refresh the page.")
     st.stop()
 
-cname = {c["id"]: c["full_name"] for c in customers}
 lmap = {l["id"]: l["name"] for l in lands}
+land_id_by_name = {l["name"]: l["id"] for l in lands}
 can_enter = has_access(me, "enter")
 
 
 def land_of(s):
-    return ((s.get("plots") or {}).get("locations") or {}).get("name", "—")
+    return ((s.get("plots") or {}).get("locations") or {}).get("name", "-")
 
 
 def plot_of(s):
-    return (s.get("plots") or {}).get("plot_no", "—")
+    return (s.get("plots") or {}).get("plot_no", "-")
 
 
 def label_of(s):
-    return f"{(s.get('customers') or {}).get('full_name', '—')} · {land_of(s)} plot {plot_of(s)}"
+    return f"{(s.get('customers') or {}).get('full_name', '-')} · {land_of(s)} plot {plot_of(s)}"
 
 
-def state_of(s) -> str:
-    b = bal.get(s["id"], {})
-    if s["status"] == "cancelled":
-        return "Cancelled"
-    if float(b.get("paid_approved", 0)) > 0 and float(b.get("balance", 1)) <= 0:
-        return "Fully paid"
-    return "Active"
+def plan_of(s) -> str:
+    months = int(s.get("plan_months") or 0)
+    if months > 0:
+        return f"{months} months · {naira(float(s['agreed_price']) / months)} a month"
+    return "-"
 
 
 tab_names = ["Sales"] + (["New plot sale"] if can_enter else [])
@@ -81,40 +69,71 @@ tabs = st.tabs(tab_names)
 # SALES LIST
 # =====================================================================
 with tabs[0]:
-    c1, c2, c3 = st.columns([1, 1, 2])
-    f_state = c1.selectbox("Show", ["All", "Active", "Fully paid", "Cancelled"])
-    f_land = c2.selectbox("Land", ["All"] + sorted(lmap.values()))
-    f_find = c3.text_input("Search by client")
+    c1, c2, c3 = st.columns([2, 1, 1])
+    find = c1.text_input("Search by client name or phone", key="ps_find")
+    f_land = c2.selectbox("Land", ["All"] + sorted(lmap.values()), key="ps_land")
+    f_state = c3.selectbox("Show", ["All", "Active", "Fully paid", "Cancelled"], key="ps_state")
 
-    rows = []
-    for s in sales:
-        if f_state != "All" and state_of(s) != f_state:
-            continue
-        if f_land != "All" and land_of(s) != f_land:
-            continue
-        if f_find.strip() and f_find.strip().lower() not in (s.get("customers") or {}).get("full_name", "").lower():
-            continue
-        rows.append(s)
+    client_ids = None
+    if len(clean(find)) >= 2:
+        client_ids = [c["id"] for c in search_customers(sb, find, limit=50)]
 
+    sales, bal = [], {}
+    try:
+        if client_ids is None or client_ids:
+            q = (
+                sb.table("plot_sales")
+                .select("*, customers(full_name), plots!inner(plot_no, location_id, locations(name))")
+                .order("created_at", desc=True)
+            )
+            if client_ids is not None:
+                q = q.in_("customer_id", client_ids)
+            if f_land != "All":
+                q = q.eq("plots.location_id", land_id_by_name[f_land])
+            if f_state == "Cancelled":
+                q = q.eq("status", "cancelled")
+            sales = q.limit(100).execute().data or []
+        if sales:
+            bal = {
+                r["plot_sale_id"]: r
+                for r in (sb.table("plot_sale_balances").select("*").in_("plot_sale_id", [s["id"] for s in sales]).execute().data or [])
+            }
+    except Exception as e:
+        print(f"[plot sales list] {e}")
+        st.error("Could not load the sales. Please try again.")
+
+
+    def state_of(s) -> str:
+        b = bal.get(s["id"], {})
+        if s["status"] == "cancelled":
+            return "Cancelled"
+        if float(b.get("paid_approved", 0)) > 0 and float(b.get("balance", 1)) <= 0:
+            return "Fully paid"
+        return "Active"
+
+
+    rows = [s for s in sales if f_state == "All" or state_of(s) == f_state]
     live = [s for s in rows if s["status"] != "cancelled"]
     value = sum(float(s["agreed_price"]) for s in live)
     received = sum(float(bal.get(s["id"], {}).get("paid_approved", 0)) for s in live)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Total agreed value", naira(value))
+    m1.metric("Agreed value (listed below)", naira(value))
     m2.metric("Received (approved)", naira(received))
     m3.metric("Outstanding", naira(value - received))
+    st.caption("Showing the latest 100 sales that match. Search by client, or pick a land, to find others.")
 
     if rows:
         st.dataframe(
             pd.DataFrame(
                 [
                     {
-                        "Client": (s.get("customers") or {}).get("full_name", "—"),
+                        "Client": (s.get("customers") or {}).get("full_name", "-"),
                         "Land": land_of(s),
                         "Plot": plot_of(s),
-                        "List price": naira(s["list_price"]) if s.get("list_price") else "—",
+                        "List price": naira(s["list_price"]) if s.get("list_price") else "-",
                         "Agreed price": naira(s["agreed_price"]),
-                        "Discount": naira(s["discount"]) if float(s.get("discount") or 0) > 0 else "—",
+                        "Discount": naira(s["discount"]) if float(s.get("discount") or 0) > 0 else "-",
+                        "Payment plan": plan_of(s),
                         "Paid (approved)": naira(bal.get(s["id"], {}).get("paid_approved", 0)),
                         "Pending": naira(bal.get(s["id"], {}).get("paid_pending", 0)),
                         "Balance": naira(bal.get(s["id"], {}).get("balance", s["agreed_price"])),
@@ -136,6 +155,8 @@ with tabs[0]:
                     "Agreed price (₦)": float(s["agreed_price"]),
                     "Discount (₦)": float(s.get("discount") or 0),
                     "Discount note": s.get("discount_note") or "",
+                    "Plan (months)": int(s.get("plan_months") or 0) or None,
+                    "Monthly payment (₦)": round(float(s["agreed_price"]) / int(s["plan_months"]), 2) if s.get("plan_months") else None,
                     "Paid, approved (₦)": float(bal.get(s["id"], {}).get("paid_approved", 0)),
                     "Balance (₦)": float(bal.get(s["id"], {}).get("balance", s["agreed_price"])),
                     "Status": state_of(s),
@@ -145,30 +166,22 @@ with tabs[0]:
         )
         d1, d2 = st.columns(2)
         d1.download_button(
-            "⬇️ Excel",
-            to_excel(export),
-            file_name="plot-sales.xlsx",
+            "⬇️ Excel", to_excel(export), file_name="plot-sales.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            on_click=log_action,
-            args=("plot_sales_exported", "excel"),
+            on_click=log_action, args=("plot_sales_exported", "excel"),
         )
         d2.download_button(
-            "⬇️ CSV",
-            export.to_csv(index=False).encode("utf-8-sig"),
-            file_name="plot-sales.csv",
-            mime="text/csv",
-            on_click=log_action,
-            args=("plot_sales_exported", "csv"),
+            "⬇️ CSV", export.to_csv(index=False).encode("utf-8-sig"), file_name="plot-sales.csv",
+            mime="text/csv", on_click=log_action, args=("plot_sales_exported", "csv"),
         )
     else:
         st.info("No plot sales to show.")
 
     if can_enter:
-        # ---------- Change a price ----------
         with st.expander("✏️ Change a plot's agreed price"):
-            changeable = [s for s in sales if s["status"] != "cancelled"]
+            changeable = [s for s in rows if s["status"] != "cancelled"]
             if not changeable:
-                st.info("There are no plot sales yet.")
+                st.info("Search for the client above, then pick their sale here.")
             else:
                 by_id = {s["id"]: s for s in changeable}
                 sid = st.selectbox("Plot sale", list(by_id.keys()), format_func=lambda i: label_of(by_id[i]), key="cp_pick")
@@ -179,7 +192,7 @@ with tabs[0]:
                 locked = paid_ok > 0
                 st.caption(
                     f"Current agreed price {naira(s['agreed_price'])} · paid {naira(paid_ok)} (approved), "
-                    f"{naira(b.get('paid_pending', 0))} pending"
+                    f"{naira(b.get('paid_pending', 0))} pending. The monthly payment follows the price automatically."
                 )
                 new_price = st.number_input(
                     "New agreed price (₦)", min_value=0.0, value=float(s["agreed_price"]), step=1000.0,
@@ -218,15 +231,14 @@ with tabs[0]:
                                 msg = getattr(e, "message", "") if getattr(e, "code", "") == "P0001" else ""
                                 st.error(msg or "Could not update the price.")
 
-        # ---------- Cancel a sale ----------
         with st.expander("🗑️ Cancel a sale that has no payments"):
             empty = [
-                s for s in sales
+                s for s in rows
                 if s["status"] != "cancelled"
                 and float(bal.get(s["id"], {}).get("paid_approved", 0)) + float(bal.get(s["id"], {}).get("paid_pending", 0)) == 0
             ]
             if not empty:
-                st.info("Every active sale already has payments, so none can be cancelled here.")
+                st.info("None of the sales listed above can be cancelled. Search for the client first.")
             else:
                 by_id = {s["id"]: s for s in empty}
                 cid = st.selectbox("Plot sale", list(by_id.keys()), format_func=lambda i: label_of(by_id[i]), key="cx_pick")
@@ -255,22 +267,16 @@ with tabs[1]:
     if msg:
         st.success(msg)
 
-    if "_pick_sale_client" in st.session_state:
-        st.session_state["sale_client"] = st.session_state.pop("_pick_sale_client")
+    client_id, client_name = client_picker(sb, "sale_client", "Client")
+    quick_add_client(sb, "sale_qa", "_force_sale_client")
 
-    client_id = st.selectbox(
-        "Client",
-        [None] + [c["id"] for c in customers],
-        format_func=lambda i: "Select client" if i is None else cname[i],
-        key="sale_client",
-    )
-    quick_add_client(sb, "sale_qa", "_pick_sale_client")
-
-    if not lands:
-        st.warning("No lands are set up yet. Ask an Admin to add them.")
+    active_lands = [l for l in lands if l.get("active", True)]
+    if not active_lands:
+        st.warning("No lands are set up yet. Ask an Admin to add them under Locations and Plots.")
         st.stop()
 
-    land_id = st.selectbox("Land", list(lmap.keys()), format_func=lambda i: lmap[i], key=k("land"))
+    amap = {l["id"]: l["name"] for l in active_lands}
+    land_id = st.selectbox("Land", list(amap.keys()), format_func=lambda i: amap[i], key=k("land"))
     try:
         plots_here = sb.table("plots").select("id, plot_no").eq("location_id", land_id).execute().data or []
         taken = {
@@ -292,7 +298,7 @@ with tabs[1]:
 
     if not free:
         st.info("Every plot in this land already has a sale, or no plots have been added yet.")
-        plot_id = None
+        plot_id, pmap = None, {}
     else:
         pmap = {p["id"]: p["plot_no"] for p in free}
         plot_id = st.selectbox(
@@ -325,9 +331,12 @@ with tabs[1]:
             st.caption("No discount.")
     note = st.text_input("Reason for any discount (optional)", key=k("note"))
 
-    with st.expander("Payment plan (optional, not required)"):
-        plan_months = st.number_input("Number of months", min_value=0, step=1, key=k("months"))
-        instalment = st.number_input("Instalment amount (₦)", min_value=0.0, step=1000.0, format="%.2f", key=k("instal"))
+    months = st.number_input(
+        "Payment plan: number of months (leave 0 if there is no plan)", min_value=0, max_value=360, step=1, key=k("months")
+    )
+    monthly = round(agreed / months, 2) if months > 0 and agreed > 0 else 0.0
+    if monthly > 0:
+        st.success(f"Monthly payment: {naira(monthly)} for {int(months)} months (worked out automatically)")
 
     ready = client_id is not None and plot_id is not None and agreed > 0
     if st.button("Save plot sale", type="primary", disabled=not ready, key=k("save")):
@@ -339,14 +348,15 @@ with tabs[1]:
                     "list_price": list_price or None,
                     "agreed_price": agreed,
                     "discount_note": note.strip() or None,
-                    "plan_months": int(plan_months) or None,
-                    "instalment_amount": instalment or None,
+                    "plan_months": int(months) or None,
+                    "instalment_amount": monthly or None,
                 }
             ).execute()
-            log_action("plot_sale_created", f"{cname.get(client_id, '')} · {lmap[land_id]} plot {pmap[plot_id]} · {naira(agreed)}")
+            log_action("plot_sale_created", f"{client_name} · {amap[land_id]} plot {pmap[plot_id]} · {naira(agreed)}")
             st.session_state["sale_msg"] = (
-                f"Saved: {cname.get(client_id, '')} · {lmap[land_id]} plot {pmap[plot_id]} at {naira(agreed)}. "
-                "You can add another plot for the same client."
+                f"Saved: {client_name} · {amap[land_id]} plot {pmap[plot_id]} at {naira(agreed)}"
+                + (f", {naira(monthly)} a month for {int(months)} months" if monthly else "")
+                + ". You can add another plot for the same client."
             )
             st.session_state["sale_nonce"] = n + 1
             st.rerun()
