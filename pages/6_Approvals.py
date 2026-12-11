@@ -2,6 +2,7 @@ import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, is_admin, log_action, require_login
+from lib.clients import clean, search_customers
 from lib.data import fetch_all
 from lib.db import get_client
 from lib.timeutil import fmt
@@ -18,6 +19,11 @@ if not can_see_money(me):
 
 can_approve, can_check, can_acc, admin = (
     has_access(me, "approve"), has_access(me, "check"), has_access(me, "accounts"), is_admin(me),
+)
+
+SELECT = (
+    "*, customers(full_name), company_accounts(account_name, banks(name)), "
+    "payment_allocations(amount, plots(plot_no, locations(name)))"
 )
 
 
@@ -39,19 +45,18 @@ def rpc_error(e) -> str:
     return msg or "That did not work. Please try again, or ask an Admin if it keeps happening."
 
 
+def count(query) -> int:
+    return query.limit(1).execute().count or 0
+
+
 try:
-    payments = fetch_all(
-        lambda: sb.table("payments")
-        .select(
-            "*, customers(full_name), company_accounts(account_name, banks(name)), "
-            "payment_allocations(amount, plots(plot_no, locations(name)))"
-        )
-        .order("paid_at", desc=True)
-    )
     people = sb.table("profiles").select("id, full_name, email").execute().data or []
     statuses = sb.table("payment_statuses").select("code, label").execute().data or []
     remarks = sb.table("remark_options").select("id, label").eq("active", True).execute().data or []
     accounts = sb.table("company_accounts").select("id, account_name, banks(name)").eq("active", True).execute().data or []
+    n_approval = count(sb.table("payments").select("id", count="exact").is_("approved_at", "null"))
+    n_check = count(sb.table("payments").select("id", count="exact").not_.is_("approved_at", "null").is_("checked_at", "null"))
+    n_all = count(sb.table("payments").select("id", count="exact"))
 except Exception as e:
     print(f"[approvals load] {e}")
     st.error("Could not load the payments. Please refresh the page.")
@@ -62,19 +67,38 @@ slabel = {s["code"]: s["label"] for s in statuses}
 rlabel = {r["id"]: r["label"] for r in remarks}
 amap = {a["id"]: a for a in accounts}
 
-waiting_approval = [p for p in payments if not p.get("approved_at")]
-waiting_check = [p for p in payments if p.get("approved_at") and not p.get("checked_at")]
-
 c1, c2, c3 = st.columns(3)
-c1.metric("Waiting for approval", len(waiting_approval))
-c2.metric("Approved, waiting for check", len(waiting_check))
-c3.metric("All payments", len(payments))
+c1.metric("Waiting for approval", n_approval)
+c2.metric("Approved, waiting for check", n_check)
+c3.metric("All payments", n_all)
 
-view = st.radio("Show", ["Waiting for approval", "Waiting for check", "All payments"], horizontal=True)
-rows = {"Waiting for approval": waiting_approval, "Waiting for check": waiting_check}.get(view, payments)
+VIEWS = ["Waiting for approval", "Waiting for check", "All payments"]
+view = st.segmented_control("Show", VIEWS, default=VIEWS[0], key="ap_view", label_visibility="collapsed") or VIEWS[0]
+find = st.text_input("Find a receipt number or client", key="ap_find", placeholder="Optional")
+
+try:
+    q = sb.table("payments").select(SELECT).order("paid_at", desc=True)
+    if view == "Waiting for approval":
+        q = q.is_("approved_at", "null")
+    elif view == "Waiting for check":
+        q = q.not_.is_("approved_at", "null").is_("checked_at", "null")
+    t = clean(find)
+    if len(t) >= 2:
+        ids = [c["id"] for c in search_customers(sb, t, limit=50)]
+        flt = f"receipt_no.ilike.*{t}*"
+        if ids:
+            flt += f",customer_id.in.({','.join(ids)})"
+        q = q.or_(flt)
+    rows = q.limit(100).execute().data or []
+except Exception as e:
+    print(f"[approvals list] {e}")
+    st.error("Could not load this list. Please try again.")
+    st.stop()
+
 if not rows:
     st.info("Nothing here right now.")
     st.stop()
+st.caption("Showing the latest 100. Use the search box to find others.")
 
 st.dataframe(
     pd.DataFrame(
@@ -134,11 +158,12 @@ st.write(
 )
 
 # ---------- Approve ----------
+own = p["entered_by"] == me["id"]
 if p.get("approved_at"):
     st.success("🔒 Approved and locked. Changes need an Admin and a written reason.")
 elif not can_approve:
     st.info("You do not have approval access.")
-elif p["entered_by"] == me["id"]:
+elif own and not admin:
     st.button("Approve payment", disabled=True, key=f"ap_off_{pid}")
     st.error("You entered this payment, so you cannot approve it.")
 else:
