@@ -6,14 +6,14 @@ import streamlit as st
 _CSS = """<style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 .stApp { font-family: 'Inter', sans-serif; }
-h1, h2, h3 { color: #0A2559; font-weight: 700; }
+h1, h2, h3 { font-weight: 700; }
 .block-container { padding-top: 1.4rem; max-width: 1100px; }
 footer { visibility: hidden; }
-[data-testid="stSidebar"] { border-right: 1px solid #D5DFEE; }
-[data-testid="stExpander"] { background: #FFFFFF; border: 1px solid #D5DFEE; border-radius: 12px; }
-[data-testid="stDataFrame"] { border: 1px solid #D5DFEE; border-radius: 12px; overflow: hidden; }
+[data-testid="stSidebar"] { border-right: 1px solid rgba(128,128,128,.3); }
+[data-testid="stExpander"] { background: transparent; border: 1px solid rgba(128,128,128,.35); border-radius: 12px; }
+[data-testid="stDataFrame"] { border: 1px solid rgba(128,128,128,.35); border-radius: 12px; overflow: hidden; }
 .stButton > button, [data-testid="stFormSubmitButton"] > button { border-radius: 10px; font-weight: 600; }
-[data-testid="stForm"] { background: #FFFFFF; border: 1px solid #D5DFEE; border-radius: 14px; }
+[data-testid="stForm"] { background: transparent; border: 1px solid rgba(128,128,128,.35); border-radius: 14px; }
 
 .hero { background: linear-gradient(135deg, #0A2559 0%, #123A7A 100%); border-radius: 16px; padding: 22px 24px; color: #FFFFFF; margin-bottom: 6px; }
 .hero-title { font-size: 1.7rem; font-weight: 700; line-height: 1.2; }
