@@ -1,3 +1,4 @@
+import html
 import re
 
 import pandas as pd
@@ -6,6 +7,7 @@ import streamlit as st
 from lib.auth import can_see_money, is_admin, log_action, require_login
 from lib.data import fetch_all
 from lib.db import get_client
+from lib.folders import safe_color
 from lib.ui import naira
 
 st.set_page_config(page_title="Locations and Plots", page_icon="📍", layout="wide")
@@ -21,20 +23,43 @@ def natural(s):
 
 
 try:
-    lands = sb.table("locations").select("id, name, active").order("name").execute().data or []
+    states = sb.table("states").select("id, name, color, active").order("name").execute().data or []
+    lands = sb.table("locations").select("id, name, active, state_id").order("name").execute().data or []
 except Exception as e:
     print(f"[locations load] {e}")
-    st.error("Could not load the lands. Please refresh the page.")
+    st.error("Could not load the lands. Please run the latest SQL update (06_states_and_scale.sql) and refresh.")
     st.stop()
 
+smap = {s["id"]: s for s in states}
 lmap = {l["id"]: l for l in lands}
 
+
+def state_name(sid) -> str:
+    return smap[sid]["name"] if sid in smap else "No state yet"
+
+
+# ---------- States overview ----------
+st.subheader("States")
+if states:
+    chips = "".join(
+        f'<span style="background:{safe_color(s["color"])};color:#fff;padding:4px 14px;border-radius:999px;'
+        f'margin:0 8px 8px 0;display:inline-block;font-weight:600;">{html.escape(s["name"])}'
+        f'{"" if s.get("active", True) else " (inactive)"}</span>'
+        for s in states
+    )
+    st.markdown(chips, unsafe_allow_html=True)
+else:
+    st.info("No states yet." + (" Add the first one in Admin tools below." if admin else " An Admin can add them."))
+
+# ---------- Lands and plots ----------
+st.subheader("Lands and plots")
 if not lands:
     st.info("No lands have been added yet." + (" Add the first one below." if admin else " An Admin can add them."))
 else:
     lid = st.selectbox(
         "Land", list(lmap.keys()),
-        format_func=lambda i: lmap[i]["name"] + ("" if lmap[i].get("active", True) else " (inactive)"),
+        format_func=lambda i: f"{lmap[i]['name']} · {state_name(lmap[i].get('state_id'))}"
+        + ("" if lmap[i].get("active", True) else " (inactive)"),
     )
     try:
         plots = fetch_all(lambda: sb.table("plots").select("id, plot_no").eq("location_id", lid))
@@ -44,7 +69,9 @@ else:
         }
         prices = {}
         if money and plots:
-            for r in fetch_all(lambda: sb.table("plot_prices").select("plot_id, list_price")):
+            for r in fetch_all(
+                lambda: sb.table("plot_prices").select("plot_id, list_price, plots!inner(location_id)").eq("plots.location_id", lid)
+            ):
                 prices[r["plot_id"]] = float(r["list_price"])
     except Exception as e:
         print(f"[plots load] {e}")
@@ -70,21 +97,63 @@ else:
         st.info("This land has no plots yet.")
 
 if not admin:
-    st.caption("Only an Admin can add lands, plots and prices.")
+    st.caption("Only an Admin can add states, lands, plots and prices.")
     st.stop()
 
 st.divider()
 st.subheader("Admin tools")
 
+# ---------- States ----------
+with st.expander("➕ Add a state"):
+    ns_name = st.text_input("State or branch name (for example Abuja)", key="ns_name")
+    ns_color = st.color_picker("Folder colour", value="#1D4ED8", key="ns_color")
+    if st.button("Add state"):
+        if len(ns_name.strip()) < 2:
+            st.error("Please enter the name.")
+        else:
+            try:
+                sb.table("states").insert({"name": ns_name.strip(), "color": ns_color}).execute()
+                log_action("state_added", ns_name.strip())
+                st.toast("State added.")
+                st.rerun()
+            except Exception as e:
+                print(f"[add state] {e}")
+                st.error("Could not add the state. The name may already exist.")
+
+if states:
+    with st.expander("🎨 Change a state's name, colour or status"):
+        sid = st.selectbox("State", [s["id"] for s in states], format_func=lambda i: smap[i]["name"], key="es_pick")
+        cur = smap[sid]
+        es_name = st.text_input("Name", value=cur["name"], key=f"es_name_{sid}")
+        es_color = st.color_picker("Folder colour", value=safe_color(cur["color"]), key=f"es_color_{sid}")
+        es_on = st.toggle("Active", value=cur.get("active", True), key=f"es_on_{sid}")
+        if st.button("Save state", key=f"es_save_{sid}"):
+            if len(es_name.strip()) < 2:
+                st.error("Please enter the name.")
+            else:
+                try:
+                    sb.table("states").update({"name": es_name.strip(), "color": es_color, "active": es_on}).eq("id", sid).execute()
+                    log_action("state_changed", f"{cur['name']} -> {es_name.strip()}")
+                    st.toast("State saved.")
+                    st.rerun()
+                except Exception as e:
+                    print(f"[edit state] {e}")
+                    st.error("Could not save the state.")
+
+# ---------- Lands ----------
 with st.expander("➕ Add a land"):
     new_land = st.text_input("Land name", key="new_land")
+    state_ids = [None] + [s["id"] for s in states]
+    new_state = st.selectbox(
+        "Which state is it in?", state_ids, format_func=lambda i: "No state yet" if i is None else smap[i]["name"], key="new_land_state"
+    )
     if st.button("Add land"):
         name = new_land.strip()
         if len(name) < 2:
             st.error("Please enter the land's name.")
         else:
             try:
-                sb.table("locations").insert({"name": name}).execute()
+                sb.table("locations").insert({"name": name, "state_id": new_state}).execute()
                 log_action("land_added", name)
                 st.toast("Land added.")
                 st.rerun()
@@ -93,8 +162,24 @@ with st.expander("➕ Add a land"):
                 st.error("Could not add the land. The name may already exist.")
 
 if lands:
-    with st.expander("➕ Add plots to a land, with an optional list price"):
-        st.caption(f"Plots are added to the land selected above ({lmap[lid]['name']}). Plot numbers that already exist are skipped.")
+    with st.expander("🔀 Move a land to another state"):
+        mv_land = st.selectbox("Land", list(lmap.keys()), format_func=lambda i: f"{lmap[i]['name']} · {state_name(lmap[i].get('state_id'))}", key="mv_land")
+        mv_state = st.selectbox(
+            "Move to", [None] + [s["id"] for s in states],
+            format_func=lambda i: "No state yet" if i is None else smap[i]["name"], key="mv_state",
+        )
+        if st.button("Move land"):
+            try:
+                sb.table("locations").update({"state_id": mv_state}).eq("id", mv_land).execute()
+                log_action("land_moved", f"{lmap[mv_land]['name']} -> {state_name(mv_state)}")
+                st.toast("Land moved.")
+                st.rerun()
+            except Exception as e:
+                print(f"[move land] {e}")
+                st.error("Could not move the land.")
+
+    with st.expander("➕ Add plots to the land selected above, with an optional list price"):
+        st.caption(f"Plots are added to {lmap[lid]['name']}. Plot numbers that already exist are skipped.")
         f1, f2, f3 = st.columns(3)
         first = f1.number_input("From plot number", min_value=1, value=1, step=1, key="pl_from")
         last = f2.number_input("To plot number", min_value=1, value=10, step=1, key="pl_to")
