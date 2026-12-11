@@ -54,7 +54,7 @@ is_me = pid == me["id"]
 
 name = st.text_input("Full name", value=p.get("full_name") or "", key=f"sa_name_{pid}")
 active = st.toggle("Active (can sign in)", value=bool(p.get("is_active")), key=f"sa_active_{pid}")
-make_admin = st.toggle("Admin (full control, including locked payments)", value=p.get("role") == "admin", key=f"sa_admin_{pid}")
+make_admin = st.toggle("Admin / owner (full control: can enter and approve their own payments, change locked payments, manage staff)", value=p.get("role") == "admin", key=f"sa_admin_{pid}")
 st.markdown("**What can this person do?**")
 chosen = [
     code
@@ -62,7 +62,7 @@ chosen = [
     if st.toggle(label, value=code in (p.get("access") or []), key=f"sa_{code}_{pid}", disabled=make_admin)
 ]
 if make_admin:
-    st.caption("Admins can do everything, so the individual switches are not needed.")
+    st.caption("An Admin can do everything, so the individual switches are not needed. For a second person who should approve but not enter payments, leave Admin off and switch on only Approve payments.")
 
 branch_ids = [None] + list(bname.keys())
 cur_branch = p.get("branch_id") if p.get("branch_id") in bname else None
@@ -111,7 +111,7 @@ with st.expander("What each access level allows"):
         pd.DataFrame([{"Access": k, **{c: ("✔" if c in v else "-") for c in cols}} for k, v in ticks.items()]),
         hide_index=True,
     )
-    st.caption("The person who enters a payment can never approve it. General staff (no access switched on) cannot see payments or prices.")
+    st.caption("Everyone except an Admin is stopped from approving a payment they entered themselves. General staff (no access switched on) cannot see payments or prices.")
 
 with st.expander("➕ Add or remove a login"):
     st.write(
