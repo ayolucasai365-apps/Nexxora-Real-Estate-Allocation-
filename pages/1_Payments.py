@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, log_action, require_login
-from lib.data import fetch_all
+from lib.clients import clean, client_picker, quick_add_client, search_customers
 from lib.db import get_client
 from lib.timeutil import fmt
 from lib.ui import naira
@@ -28,10 +28,10 @@ def acct_label(a: dict) -> str:
 
 def lands_of(p: dict) -> str:
     names = {
-        (((a.get("plots") or {}).get("locations")) or {}).get("name", "—")
+        (((a.get("plots") or {}).get("locations")) or {}).get("name", "-")
         for a in (p.get("payment_allocations") or [])
     }
-    return ", ".join(sorted(names)) or "—"
+    return ", ".join(sorted(names)) or "-"
 
 
 def to_excel(df: pd.DataFrame) -> bytes:
@@ -41,25 +41,21 @@ def to_excel(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+SELECT = (
+    "*, customers(full_name), company_accounts(account_name, banks(name)), "
+    "payment_allocations(amount, plots(plot_no, locations(name)))"
+)
+
 try:
     accounts = sb.table("company_accounts").select("id, account_name, banks(name)").eq("active", True).execute().data or []
-    customers = sb.table("customers").select("id, full_name, phone").order("full_name").execute().data or []
-    payments = fetch_all(
-        lambda: sb.table("payments")
-        .select(
-            "*, customers(full_name), company_accounts(account_name, banks(name)), "
-            "payment_allocations(amount, plots(plot_no, locations(name)))"
-        )
-        .order("paid_at", desc=True)
-    )
     people = sb.table("profiles").select("id, full_name, email").execute().data or []
+    waiting_total = sb.table("payments").select("id", count="exact").is_("approved_at", "null").limit(1).execute().count or 0
 except Exception as e:
     print(f"[payments load] {e}")
     st.error("Could not load the payments. Please refresh the page.")
     st.stop()
 
 pname = {p["id"]: (p.get("full_name") or p.get("email")) for p in people}
-cname = {c["id"]: c["full_name"] for c in customers}
 amap = {a["id"]: a for a in accounts}
 
 can_enter = has_access(me, "enter")
@@ -72,24 +68,32 @@ tabs = st.tabs(tab_names)
 with tabs[0]:
     c1, c2 = st.columns([1, 2])
     show = c1.selectbox("Show", ["All", "Pending approval", "Approved"])
-    find = c2.text_input("Search by client or receipt number")
+    find = c2.text_input("Search by client name, phone or receipt number", key="pay_find")
 
     rows = []
-    for p in payments:
-        approved = p.get("approved_at") is not None
-        if show == "Pending approval" and approved:
-            continue
-        if show == "Approved" and not approved:
-            continue
-        client = (p.get("customers") or {}).get("full_name", "—")
-        if find.strip() and find.strip().lower() not in f"{client} {p['receipt_no']}".lower():
-            continue
-        rows.append(p)
+    try:
+        q = sb.table("payments").select(SELECT).order("paid_at", desc=True)
+        if show == "Pending approval":
+            q = q.is_("approved_at", "null")
+        elif show == "Approved":
+            q = q.not_.is_("approved_at", "null")
+        t = clean(find)
+        if len(t) >= 2:
+            ids = [c["id"] for c in search_customers(sb, t, limit=50)]
+            flt = f"receipt_no.ilike.*{t}*"
+            if ids:
+                flt += f",customer_id.in.({','.join(ids)})"
+            q = q.or_(flt)
+        rows = q.limit(100).execute().data or []
+    except Exception as e:
+        print(f"[payments ledger] {e}")
+        st.error("Could not load the ledger. Please try again.")
 
     m1, m2, m3 = st.columns(3)
     m1.metric("Payments shown", len(rows))
-    m2.metric("Total amount", naira(sum(float(p["amount"]) for p in rows)))
-    m3.metric("Waiting for approval", sum(1 for p in rows if p.get("approved_at") is None))
+    m2.metric("Total of those shown", naira(sum(float(p["amount"]) for p in rows)))
+    m3.metric("Waiting for approval (all)", waiting_total)
+    st.caption("Showing the latest 100 payments that match. Search by client or receipt to find older ones.")
 
     if rows:
         table = pd.DataFrame(
@@ -97,11 +101,11 @@ with tabs[0]:
                 {
                     "Receipt no.": p["receipt_no"],
                     "Date": fmt(p["paid_at"]),
-                    "Payment meant for": (p.get("customers") or {}).get("full_name", "—"),
+                    "Payment meant for": (p.get("customers") or {}).get("full_name", "-"),
                     "Paid by": p["paid_by"],
                     "Amount": naira(p["amount"]),
                     "Company bank": acct_label(p.get("company_accounts") or {}),
-                    "Suggested by": p.get("suggested_by") or "—",
+                    "Suggested by": p.get("suggested_by") or "-",
                     "Land": lands_of(p),
                     "Status": "🔒 Approved" if p.get("approved_at") else "Pending approval",
                     "Checked": "Yes" if p.get("checked_at") else "No",
@@ -130,20 +134,13 @@ with tabs[0]:
         )
         d1, d2 = st.columns(2)
         d1.download_button(
-            "⬇️ Excel",
-            to_excel(export),
-            file_name="payments.xlsx",
+            "⬇️ Excel", to_excel(export), file_name="payments.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            on_click=log_action,
-            args=("payments_exported", "excel"),
+            on_click=log_action, args=("payments_exported", "excel"),
         )
         d2.download_button(
-            "⬇️ CSV",
-            export.to_csv(index=False).encode("utf-8-sig"),
-            file_name="payments.csv",
-            mime="text/csv",
-            on_click=log_action,
-            args=("payments_exported", "csv"),
+            "⬇️ CSV", export.to_csv(index=False).encode("utf-8-sig"), file_name="payments.csv",
+            mime="text/csv", on_click=log_action, args=("payments_exported", "csv"),
         )
 
         with st.expander("🔎 Open a payment"):
@@ -151,15 +148,15 @@ with tabs[0]:
             pick = st.selectbox("Receipt", list(by_receipt.keys()))
             p = by_receipt[pick]
             st.write(
-                f"**{naira(p['amount'])}** for **{(p.get('customers') or {}).get('full_name', '—')}** · "
+                f"**{naira(p['amount'])}** for **{(p.get('customers') or {}).get('full_name', '-')}** · "
                 f"{acct_label(p.get('company_accounts') or {})} · {fmt(p['paid_at'])}"
             )
             st.dataframe(
                 pd.DataFrame(
                     [
                         {
-                            "Land": (((a.get("plots") or {}).get("locations")) or {}).get("name", "—"),
-                            "Plot": (a.get("plots") or {}).get("plot_no", "—"),
+                            "Land": (((a.get("plots") or {}).get("locations")) or {}).get("name", "-"),
+                            "Plot": (a.get("plots") or {}).get("plot_no", "-"),
                             "Amount": naira(a["amount"]),
                         }
                         for a in (p.get("payment_allocations") or [])
@@ -168,9 +165,9 @@ with tabs[0]:
                 hide_index=True,
             )
             st.caption(
-                f"Entered by {pname.get(p['entered_by'], '—')}"
-                f" · Approved by {pname.get(p.get('approved_by'), '—')} ({fmt(p.get('approved_at'))})"
-                f" · Checked by {pname.get(p.get('checked_by'), '—')} ({fmt(p.get('checked_at'))})"
+                f"Entered by {pname.get(p['entered_by'], '-')}"
+                f" · Approved by {pname.get(p.get('approved_by'), '-')} ({fmt(p.get('approved_at'))})"
+                f" · Checked by {pname.get(p.get('checked_by'), '-')} ({fmt(p.get('checked_at'))})"
             )
     else:
         st.info("No payments to show.")
@@ -189,103 +186,26 @@ with tabs[1]:
     if saved:
         st.success(saved)
 
-    # A client picked by quick add / "same person" is applied before the picker is drawn
-    if "_pick_client" in st.session_state:
-        st.session_state[k("client")] = st.session_state.pop("_pick_client")
-
     if not accounts:
-        st.warning("No company bank accounts are set up yet. Ask an Admin to add them.")
+        st.warning("No company bank accounts are set up yet. Ask an Admin to add them under Settings.")
         st.stop()
 
     st.caption("Date and time are recorded automatically when you save.")
 
     acct_id = st.selectbox(
-        "Company bank credited",
-        list(amap.keys()),
-        format_func=lambda i: acct_label(amap[i]),
-        key=k("acct"),
+        "Company bank credited", list(amap.keys()), format_func=lambda i: acct_label(amap[i]), key=k("acct")
     )
     amount = st.number_input("Amount (₦)", min_value=0.0, step=1000.0, format="%.2f", key=k("amount"))
     paid_by = st.text_input("Paid by (name on the payment)", key=k("paid_by"))
 
-    client_id = st.selectbox(
-        "Payment meant for (the client who owns this payment)",
-        [None] + [c["id"] for c in customers],
-        format_func=lambda i: "Select client" if i is None else cname[i],
-        key=k("client"),
-    )
-
-    # ---------- Quick add new client ----------
-    def add_client(name: str, phone: str):
-        try:
-            res = sb.table("customers").insert({"full_name": name, "phone": phone or None}).execute()
-            new_id = res.data[0]["id"]
-            log_action("client_added", name)
-            st.session_state.pop("qa_matches", None)
-            st.session_state.pop("qa_different_of", None)
-            st.session_state["_pick_client"] = new_id
-            st.rerun()
-        except st.errors.StreamlitAPIException:
-            raise
-        except Exception as e:
-            if "23505" in str(e) or "duplicate" in str(e).lower():
-                st.error(
-                    "A client with exactly this name already exists. If this is a different person, "
-                    "add a middle name or initial, for example Adeola H. Bello."
-                )
-            else:
-                print(f"[add client] {e}")
-                st.error("Could not add the client. Please try again.")
-
-    with st.expander("➕ Add new client"):
-        qa_name = st.text_input("Client's full name", key=k("qa_name"))
-        qa_phone = st.text_input("Phone number", key=k("qa_phone"))
-        if st.button("Check and add client", key=k("qa_go")):
-            name = qa_name.strip()
-            if len(name) < 3:
-                st.error("Please enter the client's full name.")
-            else:
-                different = st.session_state.get("qa_different_of", set())
-                if different and name.lower() not in different:
-                    add_client(name, qa_phone.strip())
-                else:
-                    try:
-                        found = (
-                            sb.rpc("find_similar_customers", {"p_name": name, "p_phone": qa_phone.strip() or None})
-                            .execute()
-                            .data
-                            or []
-                        )
-                    except Exception as e:
-                        print(f"[similar] {e}")
-                        found = []
-                    if found:
-                        st.session_state["qa_matches"] = {"name": name, "rows": found}
-                    else:
-                        add_client(name, qa_phone.strip())
-
-        qa = st.session_state.get("qa_matches")
-        if qa:
-            st.warning("Possible match found. Is this the same person?")
-            for m in qa["rows"]:
-                st.write(f"**{m['full_name']}** · {m.get('phone') or 'no phone'} · {m['live_plots']} plot(s)")
-                if st.button("Yes, same person: use this client", key=f"use_{m['id']}"):
-                    st.session_state["_pick_client"] = m["id"]
-                    st.session_state.pop("qa_matches", None)
-                    st.rerun()
-            if st.button("No, different person", key=k("qa_diff")):
-                st.session_state["qa_different_of"] = {m["full_name"].strip().lower() for m in qa["rows"]}
-                st.session_state.pop("qa_matches", None)
-                st.info(
-                    "Please add a middle name or initial to the name (for example Adeola H. Bello) "
-                    "and their own phone number, then press Check and add client again."
-                )
+    client_id, client_name = client_picker(sb, k("pay_client"), "Payment meant for")
+    quick_add_client(sb, k("pay_qa"), f"_force_{k('pay_client')}")
 
     suggested_by = st.text_input("Suggested by (staff)", key=k("suggested"))
 
     # ---------- Allocation ----------
     st.subheader("Allocate this payment")
-    lines, remaining, ready_lines, auto = [], [], False, False
+    lines, remaining, ready_lines, auto, ledger = [], [], False, False, []
     if client_id is None:
         st.info("Select the client first. Their plots will appear here.")
     else:
@@ -399,12 +319,10 @@ with tabs[1]:
                 .data
             )
             receipt = sb.table("payments").select("receipt_no").eq("id", pid).single().execute().data["receipt_no"]
-            log_action("payment_recorded", f"{receipt} {naira(amt)} {cname.get(client_id, '')}")
+            log_action("payment_recorded", f"{receipt} {naira(amt)} {client_name or ''}")
             st.session_state["saved_msg"] = f"Payment saved. Receipt {receipt}. It is now waiting for approval."
             st.session_state["pay_nonce"] = n + 1
             st.rerun()
-        except st.errors.StreamlitAPIException:
-            raise
         except Exception as e:
             print(f"[record payment] {e}")
             msg = getattr(e, "message", "") if getattr(e, "code", "") == "P0001" else ""
