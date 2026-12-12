@@ -267,59 +267,8 @@ with tabs[1]:
     if msg:
         st.success(msg)
 
-    def sale_client_picker(key: str):
-        """One box: type a name or phone, pick from suggestions, or add a new client."""
-        created = st.session_state.get(f"{key}_created")  # (id, name) after a quick add
-
-        q = st.text_input("Client: type a name or phone number", key=f"{key}_q")
-        matches = search_customers(sb, q, limit=20) if len(clean(q)) >= 2 else []
-        by_id = {c["id"]: c for c in matches}
-
-        def fmt_client(i):
-            c = by_id[i]
-            ph = c.get("phone")
-            return f"{c.get('full_name', '-')} · {ph}" if ph else c.get("full_name", "-")
-
-        picked = None
-        if matches:
-            picked = st.selectbox(
-                f"Suggestions ({len(matches)})",
-                [None] + list(by_id.keys()),
-                format_func=lambda i: "Choose a client..." if i is None else fmt_client(i),
-                key=f"{key}_pick",
-            )
-        elif len(clean(q)) >= 2:
-            st.caption("No client found. Add them below.")
-
-        with st.expander("➕ Not listed? Add a new client", expanded=bool(len(clean(q)) >= 2 and not matches)):
-            a, b = st.columns(2)
-            first = a.text_input("First name", key=f"{key}_first")
-            last = b.text_input("Last name", key=f"{key}_last")
-            new_phone = st.text_input(
-                "Phone number",
-                value=q if q.strip().replace("+", "").isdigit() else "",
-                key=f"{key}_phone",
-            )
-            if st.button("Add and select client", key=f"{key}_add", disabled=not (clean(first) and clean(last))):
-                full = f"{clean(first)} {clean(last)}"
-                try:
-                    res = sb.table("customers").insert({"full_name": full, "phone": clean(new_phone) or None}).execute()
-                    st.session_state[f"{key}_created"] = (res.data[0]["id"], full)
-                    log_action("customer_created", full)
-                    st.rerun()
-                except Exception as e:
-                    print(f"[quick add client] {e}")
-                    st.error("Could not add the client. Please check the details and try again.")
-
-        if picked:
-            st.success(f"Selected: {by_id[picked].get('full_name', '-')}")
-            return picked, by_id[picked].get("full_name", "-")
-        if created:
-            st.success(f"Selected: {created[1]} (just added)")
-            return created
-        return None, None
-
-    client_id, client_name = sale_client_picker(k("sc"))
+    client_id, client_name = client_picker(sb, "sale_client", "Client")
+    quick_add_client(sb, "sale_qa", "_force_sale_client")
 
     active_lands = [l for l in lands if l.get("active", True)]
     if not active_lands:
