@@ -193,9 +193,9 @@ if states:
         in_it = [l["name"] for l in lands if l.get("state_id") == del_id]
         if in_it:
             st.warning(
-                f"{smap[del_id]['name']} still has {len(in_it)} land(s): {', '.join(in_it[:8])}"
+                f"{smap[del_id]['name']} has {len(in_it)} land(s): {', '.join(in_it[:8])}"
                 + ("..." if len(in_it) > 8 else "")
-                + ". Move them to another state first, then you can delete it. "
+                + ". A state with lands can't be deleted. "
                 "If you only want to hide it, use Change a state's name, colour or status and switch off Active."
             )
         else:
@@ -232,22 +232,6 @@ with st.expander("➕ Add a land"):
                 st.error("Could not add the land. The name may already exist.")
 
 if lands:
-    with st.expander("🔀 Move a land to another state"):
-        mv_land = st.selectbox("Land", list(lmap.keys()), format_func=lambda i: f"{lmap[i]['name']} · {state_name(lmap[i].get('state_id'))}", key="mv_land")
-        mv_state = st.selectbox(
-            "Move to", [None] + [s["id"] for s in states],
-            format_func=lambda i: "No state yet" if i is None else smap[i]["name"], key="mv_state",
-        )
-        if st.button("Move land"):
-            try:
-                sb.table("locations").update({"state_id": mv_state}).eq("id", mv_land).execute()
-                log_action("land_moved", f"{lmap[mv_land]['name']} -> {state_name(mv_state)}")
-                st.toast("Land moved.")
-                st.rerun()
-            except Exception as e:
-                print(f"[move land] {e}")
-                st.error("Could not move the land.")
-
     if lid is None:
         st.caption("Pick a state that has lands to add plots, set prices or change a land's status.")
     else:
