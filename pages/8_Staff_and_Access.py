@@ -27,6 +27,7 @@ if not people:
 
 pmap = {p["id"]: p for p in people}
 bname = {b["id"]: b["name"] for b in branches}
+active_admins = [p for p in people if p.get("role") == "admin" and p.get("is_active")]
 
 st.dataframe(
     pd.DataFrame(
@@ -47,56 +48,85 @@ st.dataframe(
 st.subheader("Manage access")
 pid = st.selectbox(
     "Choose a person", list(pmap.keys()),
-    format_func=lambda i: f"{pmap[i].get('full_name') or pmap[i].get('email')} ({pmap[i].get('email')})",
+    format_func=lambda i: f"{pmap[i].get('full_name') or pmap[i].get('email')} ({pmap[i].get('email')})"
+    + ("  ← you" if i == me["id"] else ""),
 )
 p = pmap[pid]
 is_me = pid == me["id"]
 
 name = st.text_input("Full name", value=p.get("full_name") or "", key=f"sa_name_{pid}")
-active = st.toggle("Active (can sign in)", value=bool(p.get("is_active")), key=f"sa_active_{pid}")
-make_admin = st.toggle("Admin / owner (full control: can enter and approve their own payments, change locked payments, manage staff)", value=p.get("role") == "admin", key=f"sa_admin_{pid}")
-st.markdown("**What can this person do?**")
-chosen = [
-    code
-    for code, label in ACCESS_LABELS.items()
-    if st.toggle(label, value=code in (p.get("access") or []), key=f"sa_{code}_{pid}", disabled=make_admin)
-]
-if make_admin:
-    st.caption("An Admin can do everything, so the individual switches are not needed. For a second person who should approve but not enter payments, leave Admin off and switch on only Approve payments.")
 
-branch_ids = [None] + list(bname.keys())
-cur_branch = p.get("branch_id") if p.get("branch_id") in bname else None
-branch = st.selectbox(
-    "Branch", branch_ids, index=branch_ids.index(cur_branch),
-    format_func=lambda i: "No branch / all" if i is None else bname[i], key=f"sa_branch_{pid}",
-)
-
-if st.button("Save access", type="primary", key=f"sa_save_{pid}"):
-    if len(name.strip()) < 2:
-        st.error("Please enter a name.")
-    elif is_me and (not make_admin or not active):
-        st.error("You cannot remove your own Admin access or deactivate yourself. Ask another Admin to do it.")
-    else:
-        try:
-            sb.table("profiles").update(
-                {
-                    "full_name": name.strip(),
-                    "role": "admin" if make_admin else "staff",
-                    "access": [] if make_admin else chosen,
-                    "is_active": active,
-                    "branch_id": branch,
-                }
-            ).eq("id", pid).execute()
-            log_action("access_changed", f"{p.get('email')}: admin={make_admin} access={chosen} active={active}")
-            if is_me:
+if is_me:
+    # Your own account has no switches, so nobody can lock themselves out by mistake.
+    st.success("This is your own account. You are an Admin with full access, and it cannot be switched off from here.")
+    st.markdown(
+        "**What you can do**\n"
+        "- Enter payments and approve them yourself\n"
+        "- Check payments, add accounts remarks and set statuses\n"
+        "- Change a locked payment, with a written reason\n"
+        "- Manage staff, states, lands, plots, banks and settings"
+    )
+    if st.button("Save my name", key=f"sa_savename_{pid}"):
+        if len(name.strip()) < 2:
+            st.error("Please enter a name.")
+        else:
+            try:
+                sb.table("profiles").update({"full_name": name.strip()}).eq("id", pid).execute()
                 st.session_state["profile"] = (
                     sb.table("profiles").select("*, branches(name)").eq("id", me["id"]).single().execute().data
                 )
-            st.toast("Access saved.")
-            st.rerun()
-        except Exception as e:
-            print(f"[access save] {e}")
-            st.error("Could not save the changes. Please try again.")
+                log_action("name_changed", p.get("email") or "")
+                st.toast("Name saved.")
+                st.rerun()
+            except Exception as e:
+                print(f"[name save] {e}")
+                st.error("Could not save the name.")
+else:
+    active = st.toggle("Active (can sign in)", value=bool(p.get("is_active")), key=f"sa_active_{pid}")
+    make_admin = st.toggle(
+        "Admin / owner (full control: can enter and approve their own payments, change locked payments, manage staff)",
+        value=p.get("role") == "admin", key=f"sa_admin_{pid}",
+    )
+    st.markdown("**What can this person do?**")
+    chosen = [
+        code
+        for code, label in ACCESS_LABELS.items()
+        if st.toggle(label, value=code in (p.get("access") or []), key=f"sa_{code}_{pid}", disabled=make_admin)
+    ]
+    if make_admin:
+        st.caption("An Admin can do everything, so the individual switches are not needed. For a second person who should approve but not enter payments, leave Admin off and switch on only Approve payments.")
+
+    branch_ids = [None] + list(bname.keys())
+    cur_branch = p.get("branch_id") if p.get("branch_id") in bname else None
+    branch = st.selectbox(
+        "Branch", branch_ids, index=branch_ids.index(cur_branch),
+        format_func=lambda i: "No branch / all" if i is None else bname[i], key=f"sa_branch_{pid}",
+    )
+
+    if st.button("Save access", type="primary", key=f"sa_save_{pid}"):
+        was_active_admin = p.get("role") == "admin" and p.get("is_active")
+        loses_admin = was_active_admin and (not make_admin or not active)
+        if len(name.strip()) < 2:
+            st.error("Please enter a name.")
+        elif loses_admin and len(active_admins) <= 1:
+            st.error("This is the only active Admin, so they cannot be switched off or changed. Make someone else an Admin first.")
+        else:
+            try:
+                sb.table("profiles").update(
+                    {
+                        "full_name": name.strip(),
+                        "role": "admin" if make_admin else "staff",
+                        "access": [] if make_admin else chosen,
+                        "is_active": active,
+                        "branch_id": branch,
+                    }
+                ).eq("id", pid).execute()
+                log_action("access_changed", f"{p.get('email')}: admin={make_admin} access={chosen} active={active}")
+                st.toast("Access saved.")
+                st.rerun()
+            except Exception as e:
+                print(f"[access save] {e}")
+                st.error("Could not save the changes. Please try again.")
 
 with st.expander("What each access level allows"):
     ticks = {
