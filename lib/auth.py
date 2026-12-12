@@ -1,3 +1,4 @@
+import random
 import traceback
 
 import streamlit as st
@@ -7,6 +8,10 @@ from lib.ui import apply_theme, hero
 
 APP_TITLE = "Payments and Land Allocation"
 APP_SUBTITLE = "Record payments, allocate them to land and plots, and track every balance"
+
+# Brand colours for the login page
+BRAND_WINE = "#7B1E3A"
+BRAND_BLUE = "#1E5BD8"
 
 # Set to False once login works, to hide technical details from users
 SHOW_TECHNICAL_ERRORS = True
@@ -114,11 +119,138 @@ def _load_profile(sb, user_id):
     return rows[0], None
 
 
+# =====================================================================
+# LOGIN PAGE LOOK: no sidebar, animated skyline with gardens, brand title
+# =====================================================================
+def _skyline_tile(rnd, tile_id, base_y, h_min, h_max, fill, window_chance):
+    """One 1600-wide strip of towers with garden terraces. Drawn once, reused twice."""
+    p = [f'<g id="{tile_id}">']
+    x = 8
+    while x < 1500:
+        w = min(rnd.randint(70, 130), 1592 - x)
+        if w < 50:
+            break
+        h = rnd.randint(h_min, h_max)
+        y = base_y - h
+        p.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>')
+        # windows
+        for wy in range(y + 14, base_y - 10, 18):
+            for wx in range(x + 8, x + w - 10, 16):
+                if rnd.random() < window_chance:
+                    twinkle = ' class="qa-tw" style="animation-delay:-%.1fs"' % rnd.uniform(0, 8) if rnd.random() < 0.3 else ""
+                    p.append(f'<rect x="{wx}" y="{wy}" width="6" height="8" fill="#ffd98a" opacity="0.55"{twinkle}/>')
+        # garden terraces down the tower
+        ty = y + rnd.randint(30, 50)
+        while ty < base_y - 30:
+            p.append(f'<rect x="{x - 5}" y="{ty}" width="{w + 10}" height="5" fill="#2f7d4f"/>')
+            for sx in range(x - 2, x + w + 2, 13):
+                p.append(f'<circle cx="{sx + 5}" cy="{ty - 1}" r="{rnd.randint(4, 6)}" fill="#3f9a62"/>')
+            ty += rnd.randint(55, 80)
+        # rooftop garden
+        for sx in range(x + 8, x + w - 6, 17):
+            p.append(f'<circle cx="{sx}" cy="{y - 3}" r="{rnd.randint(7, 10)}" fill="#3a8f5c"/>')
+        x += w + rnd.randint(8, 28)
+    p.append("</g>")
+    return "".join(p)
+
+
+def _cloud_tile(rnd):
+    p = ['<g id="qa-clouds" fill="#ffffff" opacity="0.14">']
+    for cx in range(120, 1600, 420):
+        cy = rnd.randint(110, 330)
+        p.append(f'<ellipse cx="{cx}" cy="{cy}" rx="90" ry="20"/>')
+        p.append(f'<ellipse cx="{cx + 50}" cy="{cy - 14}" rx="60" ry="18"/>')
+        p.append(f'<ellipse cx="{cx - 50}" cy="{cy - 8}" rx="50" ry="14"/>')
+    p.append("</g>")
+    return "".join(p)
+
+
+def _foreground_trees(rnd):
+    p = ['<g class="qa-sway">']
+    for x in range(-20, 1640, 34):
+        r = rnd.randint(22, 34)
+        y = rnd.randint(868, 892)
+        p.append(f'<rect x="{x - 2}" y="{y}" width="4" height="40" fill="#1c3b2b"/>')
+        p.append(f'<circle cx="{x}" cy="{y}" r="{r}" fill="#1f5a3a"/>')
+        p.append(f'<circle cx="{x + 12}" cy="{y + 8}" r="{int(r * 0.7)}" fill="#2a6f48"/>')
+    p.append("</g>")
+    return "".join(p)
+
+
+def _login_scene() -> str:
+    rnd = random.Random(2026)
+    svg = (
+        '<svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" '
+        'xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">'
+        "<defs>"
+        + _cloud_tile(rnd)
+        + _skyline_tile(rnd, "qa-far", 900, 250, 480, "#17406a", 0.10)
+        + _skyline_tile(rnd, "qa-near", 900, 160, 380, "#0c2a4a", 0.14)
+        + "</defs>"
+        '<circle cx="1180" cy="560" r="150" fill="#ffd9a0" opacity="0.18"/>'
+        '<g class="qa-clouds"><use href="#qa-clouds"/><use href="#qa-clouds" x="1600"/></g>'
+        '<g class="qa-far" opacity="0.7"><use href="#qa-far"/><use href="#qa-far" x="1600"/></g>'
+        '<g class="qa-near"><use href="#qa-near"/><use href="#qa-near" x="1600"/></g>'
+        + _foreground_trees(rnd)
+        + "</svg>"
+    )
+    return f'<div class="qa-scene">{svg}</div>'
+
+
+_LOGIN_CSS = """
+<style>
+[data-testid="stSidebar"],
+[data-testid="stSidebarNav"],
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"],
+[data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapseButton"] { display: none !important; }
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background: transparent !important; }
+[data-testid="stMain"] { position: relative; z-index: 0; background: transparent !important; }
+.qa-scene { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
+  background: linear-gradient(180deg, #0b1d3f 0%, #1c4f7a 50%, #6fa8a0 80%, #e8b27a 100%); }
+.qa-scene svg { display: block; }
+.qa-far { animation: qa-drift 160s linear infinite; }
+.qa-near { animation: qa-drift 90s linear infinite; }
+.qa-clouds { animation: qa-drift 260s linear infinite; }
+.qa-sway { animation: qa-sway 7s ease-in-out infinite alternate; }
+.qa-tw { animation: qa-twinkle 6s ease-in-out infinite; }
+@keyframes qa-drift { from { transform: translateX(0); } to { transform: translateX(-1600px); } }
+@keyframes qa-sway { from { transform: translateX(-3px); } to { transform: translateX(3px); } }
+@keyframes qa-twinkle { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.95; } }
+@media (prefers-reduced-motion: reduce) { .qa-far, .qa-near, .qa-clouds, .qa-sway, .qa-tw { animation: none; } }
+.qa-brand { background: rgba(255,255,255,0.93); border-radius: 22px; padding: 26px 28px; margin-bottom: 16px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.30); text-align: center; }
+.qa-brand h1 { margin: 0; padding: 0; font-weight: 800; letter-spacing: -0.5px; line-height: 1.1;
+  font-size: clamp(1.9rem, 8vw, 2.8rem); }
+.qa-brand p { margin: 10px 0 0 0; color: #334155; font-size: 0.98rem; }
+[data-testid="stForm"] { background: rgba(12,24,48,0.80); backdrop-filter: blur(10px);
+  border: 1px solid rgba(255,255,255,0.15); border-radius: 18px; }
+[data-testid="stCaptionContainer"] { color: #f1f5f9 !important; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+</style>
+"""
+
+
+def _login_style() -> str:
+    css = " ".join(line.strip() for line in _LOGIN_CSS.splitlines() if line.strip())
+    return css + _login_scene()
+
+
+def _brand_header() -> str:
+    return (
+        '<div class="qa-brand"><h1>'
+        f'<span style="color:{BRAND_WINE}">Quick</span>'
+        f'<span style="color:{BRAND_BLUE}">Allocation</span>'
+        f"</h1><p>{APP_SUBTITLE}</p></div>"
+    )
+
+
 def login_form():
     apply_theme()
+    st.markdown(_login_style(), unsafe_allow_html=True)
     left, mid, right = st.columns([1, 2, 1])
     with mid:
-        hero(APP_TITLE, APP_SUBTITLE)
+        st.markdown(_brand_header(), unsafe_allow_html=True)
         with st.form("login"):
             email = st.text_input("Email")
             password = st.text_input("Password", type="password")
