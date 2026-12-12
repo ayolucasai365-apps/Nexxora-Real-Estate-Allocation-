@@ -38,28 +38,75 @@ def state_name(sid) -> str:
     return smap[sid]["name"] if sid in smap else "No state yet"
 
 
-# ---------- States overview ----------
+# ---------- States overview (clickable) ----------
+def pick_state(value):
+    st.session_state["sel_state"] = value
+
+
 st.subheader("States")
 if states:
-    chips = "".join(
-        f'<span style="background:{safe_color(s["color"])};color:#fff;padding:4px 14px;border-radius:999px;'
-        f'margin:0 8px 8px 0;display:inline-block;font-weight:600;">{html.escape(s["name"])}'
-        f'{"" if s.get("active", True) else " (inactive)"}</span>'
-        for s in states
-    )
-    st.markdown(chips, unsafe_allow_html=True)
+    has_unassigned = any(l.get("state_id") not in smap for l in lands)
+
+    sel = st.session_state.get("sel_state", "ALL")
+    valid = {"ALL"} | set(smap.keys()) | ({"NONE"} if has_unassigned else set())
+    if sel not in valid:
+        sel = "ALL"
+        st.session_state["sel_state"] = "ALL"
+
+    # one entry per button: (key, value, label, colour)
+    buttons = [("sbtn_all", "ALL", "All states", "#475569")]
+    for i, s in enumerate(states):
+        buttons.append(
+            (f"sbtn_{i}", s["id"], s["name"] + ("" if s.get("active", True) else " (inactive)"), safe_color(s["color"]))
+        )
+    if has_unassigned:
+        buttons.append(("sbtn_none", "NONE", "No state yet", "#6B7280"))
+
+    css = [
+        "<style>",
+        '[class*="st-key-state_chips"]{display:flex;flex-direction:row;flex-wrap:wrap;gap:8px;}',
+        '[class*="st-key-state_chips"] > div{width:auto !important;flex:0 0 auto;}',
+    ]
+    for key, value, _label, color in buttons:
+        is_sel = value == sel
+        css.append(
+            f".st-key-{key} button{{background:{color};color:#fff;font-weight:600;border-radius:999px;"
+            f"padding:4px 16px;border:2px solid {'#fff' if is_sel else 'transparent'};"
+            f"opacity:{1 if (is_sel or sel == 'ALL') else 0.55};}}"
+        )
+        css.append(f".st-key-{key} button:hover{{color:#fff;filter:brightness(1.12);border-color:#fff;}}")
+        css.append(f".st-key-{key} button p{{color:#fff;}}")
+    css.append("</style>")
+    st.markdown("".join(css), unsafe_allow_html=True)
+
+    with st.container(key="state_chips"):
+        for key, value, label, _color in buttons:
+            st.button(label, key=key, on_click=pick_state, args=(value,))
+    st.caption("Tap a state to see only its lands. Tap All states to see every land.")
 else:
+    sel = "ALL"
     st.info("No states yet." + (" Add the first one in Admin tools below." if admin else " An Admin can add them."))
 
 # ---------- Lands and plots ----------
 st.subheader("Lands and plots")
+if sel == "ALL":
+    shown_lands = lands
+elif sel == "NONE":
+    shown_lands = [l for l in lands if l.get("state_id") not in smap]
+else:
+    shown_lands = [l for l in lands if l.get("state_id") == sel]
+
+lid = None
 if not lands:
     st.info("No lands have been added yet." + (" Add the first one below." if admin else " An Admin can add them."))
+elif not shown_lands:
+    st.info(f"No lands in {state_name(sel) if sel != 'NONE' else 'this group'} yet. Tap All states to see the others.")
 else:
     lid = st.selectbox(
-        "Land", list(lmap.keys()),
+        "Land", [l["id"] for l in shown_lands],
         format_func=lambda i: f"{lmap[i]['name']} · {state_name(lmap[i].get('state_id'))}"
         + ("" if lmap[i].get("active", True) else " (inactive)"),
+        key=f"land_pick_{sel}",
     )
     try:
         plots = fetch_all(lambda: sb.table("plots").select("id, plot_no").eq("location_id", lid))
@@ -201,67 +248,70 @@ if lands:
                 print(f"[move land] {e}")
                 st.error("Could not move the land.")
 
-    with st.expander("➕ Add plots to the land selected above, with an optional list price"):
-        st.caption(f"Plots are added to {lmap[lid]['name']}. Plot numbers that already exist are skipped.")
-        f1, f2, f3 = st.columns(3)
-        first = f1.number_input("From plot number", min_value=1, value=1, step=1, key="pl_from")
-        last = f2.number_input("To plot number", min_value=1, value=10, step=1, key="pl_to")
-        price = f3.number_input("List price (₦), 0 for none", min_value=0.0, step=1000.0, format="%.2f", key="pl_price")
-        if st.button("Add plots"):
-            if last < first or last - first > 499:
-                st.error("Choose a range of up to 500 plots, with the end not before the start.")
-            else:
-                nums = [str(n) for n in range(int(first), int(last) + 1)]
-                try:
-                    sb.table("plots").upsert(
-                        [{"location_id": lid, "plot_no": n} for n in nums],
-                        on_conflict="location_id,plot_no", ignore_duplicates=True,
-                    ).execute()
-                    if price > 0:
-                        ids = sb.table("plots").select("id").eq("location_id", lid).in_("plot_no", nums).execute().data or []
-                        sb.table("plot_prices").upsert(
-                            [{"plot_id": r["id"], "list_price": price} for r in ids], on_conflict="plot_id"
+    if lid is None:
+        st.caption("Pick a state that has lands to add plots, set prices or change a land's status.")
+    else:
+        with st.expander("➕ Add plots to the land selected above, with an optional list price"):
+            st.caption(f"Plots are added to {lmap[lid]['name']}. Plot numbers that already exist are skipped.")
+            f1, f2, f3 = st.columns(3)
+            first = f1.number_input("From plot number", min_value=1, value=1, step=1, key="pl_from")
+            last = f2.number_input("To plot number", min_value=1, value=10, step=1, key="pl_to")
+            price = f3.number_input("List price (₦), 0 for none", min_value=0.0, step=1000.0, format="%.2f", key="pl_price")
+            if st.button("Add plots"):
+                if last < first or last - first > 499:
+                    st.error("Choose a range of up to 500 plots, with the end not before the start.")
+                else:
+                    nums = [str(n) for n in range(int(first), int(last) + 1)]
+                    try:
+                        sb.table("plots").upsert(
+                            [{"location_id": lid, "plot_no": n} for n in nums],
+                            on_conflict="location_id,plot_no", ignore_duplicates=True,
                         ).execute()
-                    log_action("plots_added", f"{lmap[lid]['name']} {nums[0]}-{nums[-1]}")
-                    st.toast(f"Plots {nums[0]} to {nums[-1]} are in place.")
+                        if price > 0:
+                            ids = sb.table("plots").select("id").eq("location_id", lid).in_("plot_no", nums).execute().data or []
+                            sb.table("plot_prices").upsert(
+                                [{"plot_id": r["id"], "list_price": price} for r in ids], on_conflict="plot_id"
+                            ).execute()
+                        log_action("plots_added", f"{lmap[lid]['name']} {nums[0]}-{nums[-1]}")
+                        st.toast(f"Plots {nums[0]} to {nums[-1]} are in place.")
+                        st.rerun()
+                    except Exception as e:
+                        print(f"[add plots] {e}")
+                        st.error("Could not add the plots. Please try again.")
+
+        with st.expander("💰 Set the list price for a range of plots"):
+            g1, g2, g3 = st.columns(3)
+            pf = g1.number_input("From plot number", min_value=1, value=1, step=1, key="lp_from")
+            pt = g2.number_input("To plot number", min_value=1, value=10, step=1, key="lp_to")
+            pp = g3.number_input("List price (₦)", min_value=0.0, step=1000.0, format="%.2f", key="lp_price")
+            if st.button("Set list price"):
+                if pp <= 0 or pt < pf or pt - pf > 499:
+                    st.error("Enter a price above zero and a range of up to 500 plots.")
+                else:
+                    nums = [str(n) for n in range(int(pf), int(pt) + 1)]
+                    try:
+                        ids = sb.table("plots").select("id").eq("location_id", lid).in_("plot_no", nums).execute().data or []
+                        if not ids:
+                            st.error("None of those plot numbers exist in this land yet.")
+                        else:
+                            sb.table("plot_prices").upsert(
+                                [{"plot_id": r["id"], "list_price": pp} for r in ids], on_conflict="plot_id"
+                            ).execute()
+                            log_action("list_price_set", f"{lmap[lid]['name']} {nums[0]}-{nums[-1]} {naira(pp)}")
+                            st.toast(f"List price set for {len(ids)} plot(s).")
+                            st.rerun()
+                    except Exception as e:
+                        print(f"[list price] {e}")
+                        st.error("Could not set the price. Please try again.")
+
+        with st.expander("🔁 Make this land active or inactive"):
+            is_on = lmap[lid].get("active", True)
+            st.write(f"{lmap[lid]['name']} is currently **{'active' if is_on else 'inactive'}**. Inactive lands stay in the records but are hidden from new plot sales.")
+            if st.button("Make inactive" if is_on else "Make active"):
+                try:
+                    sb.table("locations").update({"active": not is_on}).eq("id", lid).execute()
+                    log_action("land_active_changed", f"{lmap[lid]['name']} -> {not is_on}")
                     st.rerun()
                 except Exception as e:
-                    print(f"[add plots] {e}")
-                    st.error("Could not add the plots. Please try again.")
-
-    with st.expander("💰 Set the list price for a range of plots"):
-        g1, g2, g3 = st.columns(3)
-        pf = g1.number_input("From plot number", min_value=1, value=1, step=1, key="lp_from")
-        pt = g2.number_input("To plot number", min_value=1, value=10, step=1, key="lp_to")
-        pp = g3.number_input("List price (₦)", min_value=0.0, step=1000.0, format="%.2f", key="lp_price")
-        if st.button("Set list price"):
-            if pp <= 0 or pt < pf or pt - pf > 499:
-                st.error("Enter a price above zero and a range of up to 500 plots.")
-            else:
-                nums = [str(n) for n in range(int(pf), int(pt) + 1)]
-                try:
-                    ids = sb.table("plots").select("id").eq("location_id", lid).in_("plot_no", nums).execute().data or []
-                    if not ids:
-                        st.error("None of those plot numbers exist in this land yet.")
-                    else:
-                        sb.table("plot_prices").upsert(
-                            [{"plot_id": r["id"], "list_price": pp} for r in ids], on_conflict="plot_id"
-                        ).execute()
-                        log_action("list_price_set", f"{lmap[lid]['name']} {nums[0]}-{nums[-1]} {naira(pp)}")
-                        st.toast(f"List price set for {len(ids)} plot(s).")
-                        st.rerun()
-                except Exception as e:
-                    print(f"[list price] {e}")
-                    st.error("Could not set the price. Please try again.")
-
-    with st.expander("🔁 Make this land active or inactive"):
-        is_on = lmap[lid].get("active", True)
-        st.write(f"{lmap[lid]['name']} is currently **{'active' if is_on else 'inactive'}**. Inactive lands stay in the records but are hidden from new plot sales.")
-        if st.button("Make inactive" if is_on else "Make active"):
-            try:
-                sb.table("locations").update({"active": not is_on}).eq("id", lid).execute()
-                log_action("land_active_changed", f"{lmap[lid]['name']} -> {not is_on}")
-                st.rerun()
-            except Exception as e:
-                print(f"[land active] {e}")
-                st.error("Could not change this land.")
+                    print(f"[land active] {e}")
+                    st.error("Could not change this land.")
