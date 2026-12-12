@@ -22,4 +22,11 @@ pages = [
     for path, title, icon in PLANNED
     if os.path.exists(path)
 ]
-st.navigation(pages).run()
+
+# Before sign-in only the login form is shown. The menu appears once someone is signed in.
+signed_in = "profile" in st.session_state
+try:
+    nav = st.navigation(pages, position="sidebar" if signed_in else "hidden")
+except TypeError:  # an older Streamlit without a hidden menu option
+    nav = st.navigation(pages)
+nav.run()
