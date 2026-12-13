@@ -1,12 +1,11 @@
 import hashlib
 import io
-import string
 
 import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, log_action, require_login
-from lib.clients import clean, quick_add_client
+from lib.clients import clean, match_text, quick_add_client, words
 from lib.data import fetch_all
 from lib.db import get_client
 from lib.timeutil import fmt
@@ -155,19 +154,17 @@ if open_cid:
 st.title("Clients")
 
 c1, c2 = st.columns(2)
-q = c1.text_input("🔍 Search by name or phone number", key="cl_q", placeholder="Type any part of a name or number")
+q = c1.text_input("🔍 Search by name or phone number", key="cl_q", placeholder="First name, second name or phone number: a few letters is enough")
 land_q = c2.text_input(
     "🏞️ Search by land", key="cl_land", placeholder="Type the name of the land", disabled=not money,
     help="Shows every client who bought a plot in a land matching what you type.",
 )
-letter = st.pills("Names starting with", ["All"] + list(string.ascii_uppercase), selection_mode="single", default="All", key="cl_letter")
-letter = None if letter in (None, "All") else letter
 
 if has_access(me, "enter"):
     quick_add_client(sb, "cl_qa", "_open_client")
 
 t, lt = clean(q), clean(land_q)
-sig = (t, lt, letter)
+sig = (t, lt)
 if st.session_state.get("cl_sig") != sig:
     st.session_state["cl_sig"] = sig
     st.session_state["cl_page"] = 0
@@ -191,10 +188,8 @@ try:
             g["paid"] += float(r["paid_approved"])
             g["balance"] += float(r["balance"])
         people = sorted(grouped.items(), key=lambda kv: kv[1]["owner"].lower())
-        if t:
-            people = [kv for kv in people if t.lower() in kv[1]["owner"].lower()]
-        if letter:
-            people = [kv for kv in people if kv[1]["owner"].upper().startswith(letter)]
+        for w in words(t):
+            people = [kv for kv in people if w.lower() in kv[1]["owner"].lower()]
         total = len(people)
         chunk = people[page * PAGE:(page + 1) * PAGE]
         ids = [cid for cid, _ in chunk]
@@ -205,10 +200,7 @@ try:
         extra = {cid: g for cid, g in chunk}
     else:
         query = sb.table("customers").select("id, full_name, phone", count="exact").order("full_name")
-        if t:
-            query = query.or_(f"full_name.ilike.*{t}*,phone.ilike.*{t}*")
-        if letter:
-            query = query.ilike("full_name", f"{letter}%")
+        query = match_text(query, t)
         res = query.range(page * PAGE, page * PAGE + PAGE - 1).execute()
         rows, total = res.data or [], res.count or 0
         if money and rows:
