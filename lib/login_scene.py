@@ -133,6 +133,17 @@ def _city_svg() -> str:
             f'<circle class="qa-tw" cx="{rnd.randint(0, 1600)}" cy="{rnd.randint(20, 420)}" '
             f'r="{rnd.uniform(0.8, 1.6):.1f}" fill="#ffffff" style="animation-delay:-{rnd.uniform(0, 8):.1f}s"/>'
         )
+    for _ in range(8):
+        cy = rnd.randint(70, 400)
+        dur = rnd.randint(70, 130)
+        op = rnd.uniform(0.10, 0.20)
+        p.append(
+            f'<g class="qa-cloud" style="animation-duration:{dur}s;animation-delay:-{rnd.uniform(0, dur):.1f}s" '
+            f'fill="#ffffff" opacity="{op:.2f}">'
+            f'<ellipse cx="0" cy="{cy}" rx="110" ry="22"/>'
+            f'<ellipse cx="60" cy="{cy - 16}" rx="70" ry="20"/>'
+            f'<ellipse cx="-60" cy="{cy - 9}" rx="56" ry="15"/></g>'
+        )
     p.append('<g class="qa-pan">')
     p.append('<g opacity="0.75">')
     _filler(p, rnd, BASE_Y, -300, 1900, 120, 300, 50, 100, (2, 14), "#3a4b82", 0.04)
@@ -152,6 +163,17 @@ def _city_svg() -> str:
             f'width="{rnd.randint(20, 90)}" height="1.6" fill="{col}" opacity="0.3" '
             f'style="animation-delay:-{rnd.uniform(0, 6):.1f}s"/>'
         )
+    for _ in range(4):
+        by = rnd.randint(BASE_Y + 40, BASE_Y + 85)
+        dur = rnd.randint(55, 95)
+        p.append(
+            f'<g class="qa-boat" style="animation-duration:{dur}s;animation-delay:-{rnd.uniform(0, dur):.1f}s">'
+            f'<rect x="0" y="{by}" width="46" height="7" fill="#0a1330"/>'
+            f'<rect x="12" y="{by - 9}" width="20" height="9" fill="#14204a"/>'
+            f'<circle cx="4" cy="{by - 2}" r="2.4" fill="#ff5c5c"/>'
+            f'<circle cx="42" cy="{by - 2}" r="2.4" fill="#5cff9a"/>'
+            f'<circle cx="22" cy="{by - 11}" r="2.4" fill="#ffd98a"/></g>'
+        )
     p.append('<g class="qa-sway">')
     for x in range(-300, 1950, 24):
         if 1040 < x < 1850:
@@ -162,6 +184,19 @@ def _city_svg() -> str:
         p.append(f'<circle cx="{x + 7}" cy="{y - 5}" r="{int(r * 0.65)}" fill="#1f5a3a"/>')
     p.append("</g>")
     _bridge(p)
+    for i in range(6):
+        d = i * 14 / 6
+        p.append(
+            f'<g class="qa-car" style="animation-delay:-{d:.1f}s">'
+            '<circle cx="1060" cy="785" r="2.2" fill="#fff6d0"/>'
+            '<circle cx="1067" cy="785" r="2.2" fill="#fff6d0"/></g>'
+        )
+        d2 = i * 16 / 6 + 1.3
+        p.append(
+            f'<g class="qa-carr" style="animation-delay:-{d2:.1f}s">'
+            '<circle cx="1880" cy="781" r="2.2" fill="#ff5c5c"/>'
+            '<circle cx="1873" cy="781" r="2.2" fill="#ff5c5c"/></g>'
+        )
     p.append("</g>")
     return (
         '<svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice" '
@@ -207,21 +242,28 @@ _LOGIN_CSS = """
 .qa-scene { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
   background: linear-gradient(180deg, #070f26 0%, #16255a 35%, #5a4a7e 62%, #d4785f 82%, #f4b068 100%); }
 .qa-scene svg { display: block; }
-.qa-pan { animation: qa-pan 70s ease-in-out infinite alternate; }
-.qa-sway { animation: qa-sway 7s ease-in-out infinite alternate; }
+.qa-pan { animation: qa-pan 45s ease-in-out infinite alternate; }
+.qa-cloud { animation: qa-cloud 100s linear infinite; }
+.qa-boat { animation: qa-boat 70s linear infinite; }
+.qa-car { animation: qa-car 14s linear infinite; }
+.qa-carr { animation: qa-carr 16s linear infinite; }
+.qa-sway { animation: qa-sway 4s ease-in-out infinite alternate; }
 .qa-tw { animation: qa-twinkle 6s ease-in-out infinite; }
 .qa-blink { animation: qa-blink 2.4s steps(1) infinite; }
 .qa-shim { animation: qa-shim 5s ease-in-out infinite alternate; }
 .qa-photo { position: absolute; inset: -5%; background-size: cover; background-position: center;
   animation: qa-ken 50s ease-in-out infinite alternate; }
 .qa-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(5,10,25,0.35), rgba(5,10,25,0.60)); }
-@keyframes qa-pan { from { transform: translateX(90px); } to { transform: translateX(-90px); } }
-@keyframes qa-sway { from { transform: translateX(-3px); } to { transform: translateX(3px); } }
+@keyframes qa-pan { from { transform: translateX(260px); } to { transform: translateX(-260px); } }
+@keyframes qa-cloud { from { transform: translateX(-500px); } to { transform: translateX(2100px); } }
+@keyframes qa-boat { from { transform: translateX(-300px); } to { transform: translateX(1900px); } }
+@keyframes qa-car { from { transform: translateX(0); } to { transform: translateX(820px); } }
+@keyframes qa-carr { from { transform: translateX(0); } to { transform: translateX(-820px); } }
+@keyframes qa-sway { from { transform: translateX(-6px); } to { transform: translateX(6px); } }
 @keyframes qa-twinkle { 0%, 100% { opacity: 0.15; } 50% { opacity: 0.95; } }
 @keyframes qa-blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.15; } }
 @keyframes qa-shim { from { transform: translateX(-12px); opacity: 0.1; } to { transform: translateX(12px); opacity: 0.45; } }
 @keyframes qa-ken { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1%); } }
-@media (prefers-reduced-motion: reduce) { .qa-pan, .qa-sway, .qa-tw, .qa-blink, .qa-shim, .qa-photo { animation: none; } }
 .qa-brand { background: rgba(255,255,255,0.93); border-radius: 22px; padding: 26px 28px; margin-bottom: 16px;
   box-shadow: 0 10px 30px rgba(0,0,0,0.30); text-align: center; }
 .qa-brand h1 { margin: 0; padding: 0; font-weight: 800; letter-spacing: -0.5px; line-height: 1.1;
