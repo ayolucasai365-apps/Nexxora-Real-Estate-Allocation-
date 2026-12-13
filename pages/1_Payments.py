@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from lib.auth import can_see_money, has_access, log_action, require_login
-from lib.clients import clean, client_picker, quick_add_client, search_customers
+from lib.clients import clean, search_customers
 from lib.db import get_client
 from lib.timeutil import fmt
 from lib.ui import naira
@@ -198,8 +198,72 @@ with tabs[1]:
     amount = st.number_input("Amount (₦)", min_value=0.0, step=1000.0, format="%.2f", key=k("amount"))
     paid_by = st.text_input("Paid by (name on the payment)", key=k("paid_by"))
 
-    client_id, client_name = client_picker(sb, k("pay_client"), "Payment meant for")
-    quick_add_client(sb, k("pay_qa"), f"_force_{k('pay_client')}")
+    # ---------------- Payment meant for: ONE searchable dropdown ----------------
+    sel_key = k("client_sel")
+
+    def add_client_cb():
+        """Runs before the page reloads: saves the new client and selects them."""
+        first = clean(st.session_state.get(k("nc_first"), ""))
+        last = clean(st.session_state.get(k("nc_last"), ""))
+        phone = clean(st.session_state.get(k("nc_phone"), ""))
+        if not (first and last):
+            return
+        full = f"{first} {last}"
+        try:
+            res = sb.table("customers").insert({"full_name": full, "phone": phone or None}).execute()
+            log_action("customer_created", full)
+            st.session_state[sel_key] = res.data[0]["id"]
+            st.session_state[k("nc_first")] = ""
+            st.session_state[k("nc_last")] = ""
+            st.session_state[k("nc_phone")] = ""
+            st.session_state[k("nc_msg")] = f"Added {full} and selected them."
+        except Exception as e:
+            print(f"[add client] {e}")
+            st.session_state[k("nc_err")] = True
+
+    try:
+        cust_rows = (
+            sb.table("customers").select("id, full_name, phone").order("full_name").limit(5000).execute().data or []
+        )
+    except Exception as e:
+        print(f"[load clients] {e}")
+        cust_rows = []
+        st.error("Could not load the client list. Please refresh the page.")
+
+    cust_by_id = {c["id"]: c for c in cust_rows}
+
+    def client_label(i):
+        c = cust_by_id[i]
+        ph = c.get("phone")
+        return f"{c.get('full_name', '-')} · {ph}" if ph else c.get("full_name", "-")
+
+    client_id = st.selectbox(
+        "Payment meant for:   type a name or phone number to search",
+        list(cust_by_id.keys()),
+        index=None,
+        format_func=client_label,
+        placeholder="Start typing, e.g. Adeola",
+        key=sel_key,
+    )
+    client_name = (cust_by_id[client_id].get("full_name") or "-") if client_id else None
+
+    if st.session_state.pop(k("nc_err"), False):
+        st.error("Could not add the client. Please check the details and try again.")
+    nc_msg = st.session_state.pop(k("nc_msg"), None)
+    if nc_msg:
+        st.success(nc_msg)
+
+    with st.expander("➕ Not in the list? Add new client"):
+        a, b = st.columns(2)
+        a.text_input("First name", key=k("nc_first"))
+        b.text_input("Last name", key=k("nc_last"))
+        st.text_input("Phone number (optional)", key=k("nc_phone"))
+        st.button(
+            "Add and select client",
+            key=k("nc_add"),
+            on_click=add_client_cb,
+            disabled=not (clean(st.session_state.get(k("nc_first"), "")) and clean(st.session_state.get(k("nc_last"), ""))),
+        )
 
     suggested_by = st.text_input("Suggested by (staff)", key=k("suggested"))
 
