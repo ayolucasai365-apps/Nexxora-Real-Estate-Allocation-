@@ -1,13 +1,18 @@
-import base64
-import random
 import traceback
-from functools import lru_cache
-from pathlib import Path
 
 import streamlit as st
 
 from lib.db import get_client
 from lib.ui import apply_theme, hero
+
+# The login background lives in its own file. If it ever fails to load,
+# the login page still works, just without the scene.
+try:
+    from lib.login_scene import brand_header, login_style
+except Exception as _scene_err:
+    print(f"[login] scene not loaded: {_scene_err!r}")
+    brand_header = None
+    login_style = None
 
 APP_TITLE = "Payments and Land Allocation"
 APP_SUBTITLE = "Record payments, allocate them to land and plots, and track every balance"
@@ -30,6 +35,15 @@ ACCESS_LABELS = {
     "check": "Check payments",
     "accounts": "Add accounts remarks",
 }
+
+_HIDE_SIDEBAR = (
+    "<style>"
+    '[data-testid="stSidebar"], [data-testid="stSidebarNav"], '
+    '[data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"], '
+    '[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapseButton"] '
+    "{ display: none !important; }"
+    "</style>"
+)
 
 
 def is_admin(p) -> bool:
@@ -122,94 +136,164 @@ def _load_profile(sb, user_id):
     return rows[0], None
 
 
-# =====================================================================
-# LOGIN PAGE LOOK: no sidebar, New York style city at dusk, brand title
-# =====================================================================
-BASE_Y = 805  # waterline / street level in the 1600 x 900 scene
+def _plain_header() -> str:
+    return (
+        '<h1 style="text-align:center;font-weight:800;margin-bottom:0">'
+        f'<span style="color:{BRAND_WINE}">Quick</span>'
+        f'<span style="color:{BRAND_BLUE}">Allocation</span></h1>'
+        f'<p style="text-align:center">{APP_SUBTITLE}</p>'
+    )
 
 
-def _windows(p, rnd, x, top, w, bottom, chance):
-    for wy in range(int(top) + 12, int(bottom) - 8, 15):
-        for wx in range(int(x) + 7, int(x + w) - 9, 13):
-            if rnd.random() < chance:
-                tw = (
-                    f' class="qa-tw" style="animation-delay:-{rnd.uniform(0, 8):.1f}s"'
-                    if rnd.random() < 0.25
-                    else ""
-                )
-                p.append(f'<rect x="{wx}" y="{wy}" width="5" height="7" fill="#ffd98a" opacity="0.6"{tw}/>')
+def login_form():
+    apply_theme()
+
+    scene_ok = False
+    if login_style is not None:
+        try:
+            st.markdown(login_style(), unsafe_allow_html=True)
+            scene_ok = True
+        except Exception as e:
+            print(f"[login] scene failed: {e!r}")
+    if not scene_ok:
+        st.markdown(_HIDE_SIDEBAR, unsafe_allow_html=True)
+
+    left, mid, right = st.columns([1, 2, 1])
+    with mid:
+        if scene_ok:
+            st.markdown(brand_header(APP_SUBTITLE, BRAND_WINE, BRAND_BLUE), unsafe_allow_html=True)
+        else:
+            st.markdown(_plain_header(), unsafe_allow_html=True)
+        with st.form("login"):
+            email = st.text_input("Email")
+            password = st.text_input("Password", type="password")
+            go = st.form_submit_button("Sign in", type="primary")
+        st.caption("Forgot your password? Ask an Admin to reset it for you.")
+        st.caption("Powered by Nexxora Business Brain")
+
+    if not go:
+        return
+
+    def fail(message: str, technical: str = ""):
+        with mid:
+            st.error(message)
+            if technical and SHOW_TECHNICAL_ERRORS:
+                st.code(technical, language="text")
+
+    # Stage 0: create the client
+    try:
+        sb = get_client()
+    except Exception as e:
+        print(f"[login] get_client failed: {traceback.format_exc()}")
+        fail(
+            "The app could not connect to the database.",
+            f"STAGE 0 (get_client): {describe_error(e)}\n"
+            "Check SUPABASE_URL and SUPABASE_KEY in your secrets.",
+        )
+        return
+
+    # Stage 1: authenticate
+    try:
+        res = sb.auth.sign_in_with_password(
+            {"email": email.strip(), "password": password}
+        )
+        if not res or not res.user:
+            fail("Sign in returned no user.", "STAGE 1 (auth): empty response")
+            return
+    except Exception as e:
+        print(f"[login] auth failed: {traceback.format_exc()}")
+        fail(
+            "We couldn't sign you in. Check your email and password and try again.",
+            f"STAGE 1 (auth): {describe_error(e)}",
+        )
+        return
+
+    # Stage 2: load the profile (password was correct if we got here)
+    profile, problem = _load_profile(sb, res.user.id)
+    if profile is None:
+        try:
+            sb.auth.sign_out()
+        except Exception:
+            pass
+        fail(
+            "Your password was accepted, but we could not load your profile.",
+            f"STAGE 2 (profile): {problem}",
+        )
+        return
+    if problem and SHOW_TECHNICAL_ERRORS:
+        with mid:
+            st.warning(f"STAGE 2 warning: {problem}")
+
+    # Stage 3: account must be active
+    if not profile.get("is_active"):
+        try:
+            sb.auth.sign_out()
+        except Exception:
+            pass
+        fail(
+            "This account is not active. Please contact an Admin.",
+            f"STAGE 3 (is_active): value was {profile.get('is_active')!r}",
+        )
+        return
+
+    st.session_state["profile"] = profile
+    st.rerun()
 
 
-def _tank(p, x, y):
-    """Classic New York rooftop water tank."""
-    c = "#3a2b30"
-    p.append(f'<rect x="{x}" y="{y - 22}" width="14" height="16" fill="{c}"/>')
-    p.append(f'<polygon points="{x - 1},{y - 22} {x + 15},{y - 22} {x + 7},{y - 30}" fill="{c}"/>')
-    p.append(f'<rect x="{x + 2}" y="{y - 6}" width="2" height="6" fill="{c}"/>')
-    p.append(f'<rect x="{x + 10}" y="{y - 6}" width="2" height="6" fill="{c}"/>')
+def logout():
+    try:
+        get_client().auth.sign_out()
+    except Exception:
+        pass
+    st.session_state.clear()
+    st.rerun()
 
 
-def _tower(p, rnd, cx, tiers, base, fill, chance, spire=0, tank=False, garden=False):
-    """Stacked setback tower. tiers = [(width, height), ...] from the bottom up."""
-    cum = 0
-    for w, h in tiers:
-        x = cx - w / 2
-        top = base - cum - h
-        p.append(f'<rect x="{x:.0f}" y="{top:.0f}" width="{w}" height="{h + 1}" fill="{fill}"/>')
-        _windows(p, rnd, x, top, w, base - cum, chance)
-        cum += h
-    top = base - cum
-    w = tiers[-1][0]
-    if spire:
-        p.append(f'<rect x="{cx - 1.5}" y="{top - spire}" width="3" height="{spire}" fill="{fill}"/>')
-        p.append(f'<circle class="qa-blink" cx="{cx}" cy="{top - spire}" r="2.5" fill="#ff4d4d"/>')
-    if tank:
-        _tank(p, int(cx) - 7 + rnd.randint(-int(w // 4), int(w // 4)), top)
-    if garden:
-        for sx in range(int(cx - w / 2) + 6, int(cx + w / 2) - 4, 14):
-            p.append(f'<circle cx="{sx}" cy="{top - 3}" r="{rnd.randint(6, 9)}" fill="#2f7d4f"/>')
+def _change_password():
+    with st.expander("Change my password"):
+        with st.form("change_pw", clear_on_submit=True):
+            p1 = st.text_input("New password", type="password")
+            p2 = st.text_input("Repeat new password", type="password")
+            go = st.form_submit_button("Update password")
+        if go:
+            if len(p1) < 8:
+                st.error("Use at least 8 characters.")
+            elif p1 != p2:
+                st.error("The two passwords don't match.")
+            else:
+                try:
+                    get_client().auth.update_user({"password": p1})
+                    st.success("Password updated.")
+                except Exception as e:
+                    print(f"[change password] {describe_error(e)}")
+                    st.error("Could not update the password. Please sign out, sign in again and retry.")
 
 
-def _filler(p, rnd, base, x0, x1, hmin, hmax, wmin, wmax, gap, fill, chance,
-            center_cap=None, garden_p=0.0, tank_p=0.0):
-    x = x0
-    while x < x1:
-        w = rnd.randint(wmin, wmax)
-        h = rnd.randint(hmin, hmax)
-        if center_cap and 520 < x < 1060:
-            h = min(h, center_cap)
-        tiers = [(w, h)]
-        if h > 180 and rnd.random() < 0.5:
-            h1 = int(h * 0.6)
-            tiers = [(w, h1), (int(w * 0.7), h - h1)]
-        spire = rnd.randint(15, 35) if h > 260 and rnd.random() < 0.3 else 0
-        _tower(p, rnd, x + w / 2, tiers, base, fill, chance, spire=spire,
-               tank=rnd.random() < tank_p, garden=rnd.random() < garden_p)
-        x += w + rnd.randint(gap[0], gap[1])
+def require_login():
+    """Call at the top of every page. Shows the login form if needed."""
+    apply_theme()
+    if "profile" not in st.session_state:
+        login_form()
+        st.stop()
+    p = st.session_state["profile"]
+    with st.sidebar:
+        st.markdown(f"**{p.get('full_name') or p.get('email')}**")
+        st.caption(f"{access_summary(p)} - {branch_name(p)}")
+        _change_password()
+        if st.button("Sign out"):
+            logout()
+    return p
 
 
-def _landmarks(p, rnd):
-    base = BASE_Y
-    fill = "#16224a"
+def get_branches():
+    res = get_client().table("branches").select("id, name").order("name").execute()
+    return res.data or []
 
-    # Slim "pencil" towers
-    _tower(p, rnd, 560, [(40, 250)], base, fill, 0.30)
-    _tower(p, rnd, 1005, [(30, 300)], base, fill, 0.30, spire=20)
 
-    # Chrysler style tower with a silver crown
-    cx = 640
-    _tower(p, rnd, cx, [(84, 170), (66, 56), (50, 40)], base, fill, 0.45)
-    top = base - 266
-    for i, (r, col) in enumerate([(24, "#9fb0cc"), (18, "#c9d6ea"), (12, "#e6eef9"), (7, "#ffffff")]):
-        y = top - i * 14
-        p.append(f'<path d="M{cx - r},{y} Q{cx},{y - r * 1.6:.0f} {cx + r},{y} Z" fill="{col}" opacity="0.92"/>')
-    p.append(f'<rect x="{cx - 1.2}" y="{top - 95}" width="2.4" height="44" fill="#dfe8f6"/>')
-    p.append(f'<circle class="qa-blink" cx="{cx}" cy="{top - 95}" r="2.5" fill="#ff4d4d"/>')
-    p.append(f'<circle cx="{cx}" cy="{top - 28}" r="48" fill="#cfe0ff" opacity="0.07"/>')
-
-    # Empire State style stepped tower with a lit crown
-    cx = 780
-    _tower(p, rnd, cx, [(130, 150), (106, 60), (82, 50), (60, 44), (40, 28), (24, 26)],
-           base, fill, 0.45, spire=75)
-    p.append(f'<rect x="{cx - 20}" y="{base - 332}" width="40" height="28" fill="#ff9d6a" opacity="0.45"/>')
-    p.append(f'<rect x="{cx - 12}" y="{base - 358}" width="24" height="26" fill
+def log_action(action: str, detail: str = ""):
+    try:
+        get_client().table("audit_log").insert(
+            {"action": action, "detail": detail}
+        ).execute()
+    except Exception as e:
+        print(f"[audit_log] {describe_error(e)}")
